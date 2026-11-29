@@ -37,6 +37,26 @@ class RetrievalEvaluationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(exact, 1.0)
         self.assertAlmostEqual(per_key["price"], 1.0)
 
+    def test_feature_checker_uses_amenity_evidence_and_text_when_booleans_absent(self) -> None:
+        listing = {
+            "property_type": "Căn hộ chung cư",
+            "title": "Căn hộ 2PN có hồ bơi tràn bờ và ban công thoáng",
+            "description": "Khu compound an ninh 24/7, nội khu đầy đủ phòng gym.",
+            "amenity_evidence": [
+                {"category": "school", "driving_distance_km": 0.7, "threshold_km": 2.0},
+                {"category": "hospital", "driving_distance_km": 8.5, "threshold_km": 3.0},
+            ],
+            "graph_evidence": {
+                "amenities": [{"category": "metro", "driving_distance_km": 1.1, "within_threshold": True}]
+            },
+        }
+        pass_checks = check_listing_constraints(
+            listing, {"required_features": ["near_school", "near_metro", "pool", "gym", "balcony"]}
+        )
+        self.assertTrue(pass_checks["features"])
+        fail_checks = check_listing_constraints(listing, {"required_features": ["near_hospital"]})
+        self.assertFalse(fail_checks["features"])
+
     async def test_execute_run_persists_completed_summary(self) -> None:
         sample_queries = [
             {

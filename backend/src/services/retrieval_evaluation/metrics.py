@@ -25,6 +25,44 @@ PROPERTY_TYPE_GROUPS: Dict[str, Tuple[str, ...]] = {
 
 ADMIN_PREFIX_PATTERN = re.compile(r"^(?:phuong|xa|quan|huyen|thi xa|thanh pho|tp)\s+")
 
+NEAR_FEATURE_CATEGORIES: Dict[str, Tuple[str, ...]] = {
+    "near_metro": ("metro",),
+    "near_bus": ("bus_stop",),
+    "near_school": ("school", "college_university"),
+    "near_hospital": ("hospital",),
+    "near_mall": ("mall", "supermarket"),
+    "near_market": ("market",),
+    "near_park": ("park",),
+}
+
+FEATURE_TEXT_ALIASES: Dict[str, Tuple[str, ...]] = {
+    "pool": ("ho boi", "be boi", "pool"),
+    "gym": ("phong gym", "gym", "phong tap"),
+    "park": ("cong vien", "khuon vien", "cay xanh"),
+    "bbq": ("bbq", "khu nuong"),
+    "kids_playground": ("khu vui choi", "san choi tre em", "tre em"),
+    "sports_court": ("san the thao", "tennis", "pickleball", "cau long", "bong ro"),
+    "security_24h": ("an ninh 24", "bao ve 24", "camera an ninh", "an ninh tuyet doi", "khu compound"),
+    "reception": ("le tan", "reception", "sanh don"),
+    "elevator": ("thang may",),
+    "parking": ("bai dau xe", "bai do xe", "ham xe", "cho dau xe", "cho de xe", "parking"),
+    "near_metro": ("metro", "ga metro", "tau dien"),
+    "near_bus": ("xe buyt", "ben xe", "tram buyt"),
+    "near_highway": ("cao toc", "vanh dai", "quoc lo", "xa lo"),
+    "near_school": ("truong hoc", "truong tieu hoc", "truong thcs", "truong thpt", "truong quoc te", "dai hoc", "mam non"),
+    "near_hospital": ("benh vien", "phong kham", "y te"),
+    "near_mall": ("trung tam thuong mai", "tttm", "sieu thi", "vincom", "aeon", "emart", "gigamall", "lotte", "mega market"),
+    "near_market": ("cho ", "gan cho", "cho dan sinh", "cho truyen thong"),
+    "near_park": ("cong vien",),
+    "river_view": ("view song", "ven song", "huong song", "mat song", "nhin song"),
+    "park_view": ("view cong vien", "view cay xanh", "nhin cong vien"),
+    "city_view": ("view thanh pho", "view trung tam", "city view", "view landmark"),
+    "balcony": ("ban cong", "lo gia", "logia"),
+    "garden": ("san vuon", "co vuon", "vuon cay"),
+    "garage": ("gara", "garage", "ham de xe", "dau o to", "do o to", "xe hoi vao nha", "dau xe hoi"),
+    "terrace": ("san thuong", "terrace", "tum"),
+}
+
 
 def normalize_text(value: Optional[str]) -> str:
     """Fold Vietnamese accents, lowercase, and collapse whitespace.
@@ -115,6 +153,60 @@ def expand_expected_property_types(expected_types: Sequence[str]) -> set[str]:
     return expanded
 
 
+def _has_amenity_evidence(listing: Dict[str, Any], categories: Tuple[str, ...]) -> bool:
+    """Check whether SQL amenity_evidence or Neo4j graph_evidence confirms a nearby amenity."""
+    category_set = {category.lower() for category in categories}
+    evidence_entries: list[dict] = []
+    if isinstance(listing.get("amenity_evidence"), list):
+        evidence_entries.extend(entry for entry in listing["amenity_evidence"] if isinstance(entry, dict))
+    graph_evidence = listing.get("graph_evidence")
+    if isinstance(graph_evidence, dict) and isinstance(graph_evidence.get("amenities"), list):
+        evidence_entries.extend(entry for entry in graph_evidence["amenities"] if isinstance(entry, dict))
+
+    for entry in evidence_entries:
+        category = str(entry.get("category") or "").lower()
+        if category not in category_set:
+            continue
+        if entry.get("within_threshold") is True:
+            return True
+        distance = to_float(entry.get("driving_distance_km"))
+        threshold = to_float(entry.get("threshold_km"))
+        if distance is not None and threshold is not None and distance <= threshold:
+            return True
+    return False
+
+
+def listing_has_feature(listing: Dict[str, Any], feature_flag: str, normalized_body: Optional[str] = None) -> bool:
+    """Check whether a listing satisfies a feature or nearby-amenity requirement.
+
+    Evaluates in order:
+    1. Explicit boolean column on the listing (if populated).
+    2. Measured OSM/Neo4j distance evidence (``amenity_evidence`` / ``graph_evidence``) for ``near_*`` flags.
+    3. Vietnamese keyword match in ``title`` + ``description`` for interior/building amenities.
+
+    Args:
+        listing: Listing dict returned by ``HybridSearchService.search``.
+        feature_flag: Canonical feature key (e.g. 'pool', 'near_school', 'terrace').
+        normalized_body: Optional pre-normalized ``title + description`` text.
+
+    Returns:
+        True when any of the three evidence sources confirms the feature.
+    """
+    if bool(listing.get(feature_flag)):
+        return True
+    categories = NEAR_FEATURE_CATEGORIES.get(feature_flag)
+    if categories and _has_amenity_evidence(listing, categories):
+        return True
+    aliases = FEATURE_TEXT_ALIASES.get(feature_flag)
+    if not aliases:
+        return False
+    haystack = normalized_body if normalized_body is not None else normalize_text(
+        f"{listing.get('title') or ''} {listing.get('description') or ''}"
+    )
+    padded = f" {haystack} "
+    return any(alias in padded for alias in aliases)
+
+
 def check_listing_constraints(
     listing: Dict[str, Any],
     constraints: Dict[str, Any],
@@ -175,7 +267,10 @@ def check_listing_constraints(
 
     if constraints.get("required_features"):
         required_features = [str(flag) for flag in constraints["required_features"]]
-        checks["features"] = all(bool(listing.get(flag)) for flag in required_features)
+        normalized_body = normalize_text(f"{listing.get('title') or ''} {listing.get('description') or ''}")
+        checks["features"] = all(
+            listing_has_feature(listing, flag, normalized_body=normalized_body) for flag in required_features
+        )
 
     return checks
 

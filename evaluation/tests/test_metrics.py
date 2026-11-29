@@ -93,6 +93,20 @@ class ConstraintCheckerTests(unittest.TestCase):
         self.assertIsNone(empty_exact)
         self.assertEqual(empty_per_key, {})
 
+    def test_checks_features_via_amenity_evidence_and_description_without_booleans(self) -> None:
+        listing = {
+            "title": "Nhà phố có sân thượng và thang máy",
+            "description": "Khu dân cư yên tĩnh, có gara ô tô.",
+            "amenity_evidence": [
+                {"category": "school", "driving_distance_km": 0.8, "threshold_km": 2.0},
+                {"category": "metro", "driving_distance_km": 5.5, "threshold_km": 2.0},
+            ],
+        }
+        self.assertTrue(
+            check_listing_constraints(listing, {"required_features": ["near_school", "terrace", "elevator", "garage"]})["features"]
+        )
+        self.assertFalse(check_listing_constraints(listing, {"required_features": ["near_metro"]})["features"])
+
 
 class JudgmentScoringTests(unittest.TestCase):
     def test_load_judgments_and_score_run(self) -> None:
