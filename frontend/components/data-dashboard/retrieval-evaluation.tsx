@@ -44,6 +44,8 @@ interface ModeSummary {
   graph_enabled_rate: number | null
   exact_constraint_match_at_5: number | null
   exact_constraint_match_at_10: number | null
+  ndcg_at_10?: number | null
+  mrr_at_10?: number | null
   per_constraint_match_at_10: Record<string, number | null>
   exact_constraint_match_at_10_by_category: Record<string, number | null>
   latency_ms: LatencyMetrics
@@ -121,6 +123,7 @@ export function RetrievalEvaluation() {
   const { user } = useAuth()
   const [payload, setPayload] = useState<RetrievalEvalPayload | null>(null)
   const [selectedMode, setSelectedMode] = useState<RequestMode>("all")
+  const [detailMode, setDetailMode] = useState<string>("hybrid_graph")
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<{ text: string; isError: boolean } | null>(null)
   const [isStarting, setIsStarting] = useState(false)
@@ -212,8 +215,12 @@ export function RetrievalEvaluation() {
 
   const activeRun = payload.runs.find((run) => run.status === "running") ?? null
   const comparedModes = MODE_ORDER.filter((mode) => Boolean(payload.latest_by_mode[mode]))
-  const primaryMode = payload.latest_by_mode.hybrid_graph
-    ?? (comparedModes.length > 0 ? payload.latest_by_mode[comparedModes[comparedModes.length - 1]] : null)
+  const activeDetailMode = payload.latest_by_mode[detailMode]
+    ? detailMode
+    : (payload.latest_by_mode.hybrid_graph
+        ? "hybrid_graph"
+        : (comparedModes.length > 0 ? comparedModes[comparedModes.length - 1] : ""))
+  const primaryMode = activeDetailMode ? payload.latest_by_mode[activeDetailMode] : null
 
   return (
     <div className="space-y-8">
@@ -279,7 +286,7 @@ export function RetrievalEvaluation() {
       <section className="rounded-xl border border-border bg-card p-4 sm:p-5">
         <h3 className="text-sm font-semibold text-foreground">So sánh 4 phương pháp (Ablation Study)</h3>
         <p className="mt-0.5 mb-4 text-xs text-muted-foreground">
-          Lấy kết quả mới nhất của từng chế độ trên tập 150 câu (top-10).
+          Lấy kết quả mới nhất của từng chế độ trên tập 150 câu (top-10). EM = Exact Matching (khớp tất cả ràng buộc).
         </p>
 
         {comparedModes.length === 0 ? (
@@ -291,20 +298,24 @@ export function RetrievalEvaluation() {
             table={{
               columns: [
                 "Phương pháp",
-                "Khớp toàn bộ @5",
-                "Khớp toàn bộ @10",
+                "EM@5",
+                "EM@10",
+                "nDCG@10",
+                "MRR@10",
                 "0 kết quả",
                 "Latency p50",
                 "Latency p95",
                 "Cập nhật",
               ],
-              numericColumns: [1, 2, 3, 4, 5],
+              numericColumns: [1, 2, 3, 4, 5, 6, 7],
               rows: comparedModes.map((mode) => {
                 const item = payload.latest_by_mode[mode]
                 return [
                   MODE_LABELS[mode] ?? mode,
                   formatOptionalShare(item.exact_constraint_match_at_5),
                   formatOptionalShare(item.exact_constraint_match_at_10),
+                  formatOptionalShare(item.ndcg_at_10),
+                  formatOptionalShare(item.mrr_at_10),
                   formatOptionalShare(item.zero_result_rate),
                   formatMs(item.latency_ms?.p50),
                   formatMs(item.latency_ms?.p95),
@@ -317,44 +328,62 @@ export function RetrievalEvaluation() {
       </section>
 
       {primaryMode && (
-        <div className="grid gap-4 lg:grid-cols-2">
-          <section className="rounded-xl border border-border bg-card p-4 sm:p-5">
-            <h3 className="text-sm font-semibold text-foreground">
-              Tỷ lệ thỏa từng loại ràng buộc @10 ({MODE_LABELS[primaryMode.retrieval_mode] ?? primaryMode.retrieval_mode})
-            </h3>
-            <p className="mt-0.5 mb-3 text-xs text-muted-foreground">
-              So sánh khả năng đáp ứng riêng lẻ từng tiêu chí trong câu truy vấn.
-            </p>
-            <DataTable
-              table={{
-                columns: ["Ràng buộc", "Tỷ lệ đúng @10"],
-                numericColumns: [1],
-                rows: Object.entries(primaryMode.per_constraint_match_at_10).map(([key, value]) => [
-                  CONSTRAINT_LABELS[key] ?? key,
-                  formatOptionalShare(value),
-                ]),
-              }}
-            />
-          </section>
+        <div className="space-y-3">
+          {comparedModes.length > 1 && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-medium text-muted-foreground">Xem chi tiết theo ràng buộc và nhóm truy vấn:</p>
+              <Select value={activeDetailMode} onValueChange={setDetailMode}>
+                <SelectTrigger className="w-[260px] bg-card" aria-label="Chọn phương pháp xem chi tiết">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {comparedModes.map((mode) => (
+                    <SelectItem key={mode} value={mode}>{MODE_LABELS[mode] ?? mode}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
 
-          <section className="rounded-xl border border-border bg-card p-4 sm:p-5">
-            <h3 className="text-sm font-semibold text-foreground">
-              Khớp toàn bộ @10 theo 7 nhóm truy vấn
-            </h3>
-            <p className="mt-0.5 mb-3 text-xs text-muted-foreground">
-              Phân tách kết quả theo từng nhóm kịch bản trong bộ 150 câu.
-            </p>
-            <DataTable
-              table={{
-                columns: ["Nhóm truy vấn", "Khớp toàn bộ @10"],
-                numericColumns: [1],
-                rows: Object.entries(primaryMode.exact_constraint_match_at_10_by_category).map(([key, value]) => [
-                  CATEGORY_LABELS[key] ?? key,
-                  formatOptionalShare(value),
-                ]),
-              }}
-            />
-          </section>
+          <div className="grid gap-4 lg:grid-cols-2">
+            <section className="rounded-xl border border-border bg-card p-4 sm:p-5">
+              <h3 className="text-sm font-semibold text-foreground">
+                Tỷ lệ thỏa từng loại ràng buộc @10 ({MODE_LABELS[primaryMode.retrieval_mode] ?? primaryMode.retrieval_mode})
+              </h3>
+              <p className="mt-0.5 mb-3 text-xs text-muted-foreground">
+                So sánh khả năng đáp ứng riêng lẻ từng tiêu chí trong câu truy vấn.
+              </p>
+              <DataTable
+                table={{
+                  columns: ["Ràng buộc", "Tỷ lệ đúng @10"],
+                  numericColumns: [1],
+                  rows: Object.entries(primaryMode.per_constraint_match_at_10).map(([key, value]) => [
+                    CONSTRAINT_LABELS[key] ?? key,
+                    formatOptionalShare(value),
+                  ]),
+                }}
+              />
+            </section>
+
+            <section className="rounded-xl border border-border bg-card p-4 sm:p-5">
+              <h3 className="text-sm font-semibold text-foreground">
+                EM@10 theo 7 nhóm truy vấn
+              </h3>
+              <p className="mt-0.5 mb-3 text-xs text-muted-foreground">
+                Phân tách EM@10 theo từng nhóm kịch bản trong bộ 150 câu.
+              </p>
+              <DataTable
+                table={{
+                  columns: ["Nhóm truy vấn", "EM@10"],
+                  numericColumns: [1],
+                  rows: Object.entries(primaryMode.exact_constraint_match_at_10_by_category).map(([key, value]) => [
+                    CATEGORY_LABELS[key] ?? key,
+                    formatOptionalShare(value),
+                  ]),
+                }}
+              />
+            </section>
+          </div>
         </div>
       )}
 

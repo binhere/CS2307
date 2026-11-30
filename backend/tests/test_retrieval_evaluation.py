@@ -6,7 +6,11 @@ import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from src.services.retrieval_evaluation import service
-from src.services.retrieval_evaluation.metrics import check_listing_constraints, constraint_match_at_k
+from src.services.retrieval_evaluation.metrics import (
+    check_listing_constraints,
+    constraint_match_at_k,
+    ranking_metrics_at_k,
+)
 
 
 class RetrievalEvaluationServiceTests(unittest.IsolatedAsyncioTestCase):
@@ -56,6 +60,18 @@ class RetrievalEvaluationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(pass_checks["features"])
         fail_checks = check_listing_constraints(listing, {"required_features": ["near_hospital"]})
         self.assertFalse(fail_checks["features"])
+
+    def test_ranking_metrics_distinguishes_order_and_partial_matches(self) -> None:
+        constraints = {"property_types": ["Căn hộ"], "min_bedrooms": 2, "max_price": 5.0, "locations": ["Thủ Đức"]}
+        exact = {"property_type": "Căn hộ chung cư", "bedrooms": 2, "price_range": 4.2, "district": "Phường Long Bình", "former_admin_area": "Thành phố Thủ Đức"}
+        partial = {"property_type": "Căn hộ chung cư", "bedrooms": 2, "price_range": 4.8, "district": "Phường Gia Định"}
+        poor = {"property_type": "Nhà riêng", "bedrooms": 3, "price_range": 6.0, "district": "Phường Gò Vấp"}
+
+        good_ndcg, good_mrr = ranking_metrics_at_k([exact, partial, poor], constraints, cutoff=3)
+        weak_ndcg, weak_mrr = ranking_metrics_at_k([poor, partial, exact], constraints, cutoff=3)
+        self.assertAlmostEqual(good_mrr, 1.0)
+        self.assertAlmostEqual(weak_mrr, 1.0 / 3.0)
+        self.assertGreater(good_ndcg, weak_ndcg)
 
     async def test_execute_run_persists_completed_summary(self) -> None:
         sample_queries = [

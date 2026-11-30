@@ -21,7 +21,7 @@ from starlette.concurrency import run_in_threadpool
 from src.search.schemas import RetrievalMode, SearchRequest
 from src.search.service import hybrid_search_service
 from src.services.retrieval_evaluation import repository
-from src.services.retrieval_evaluation.metrics import constraint_match_at_k, percentile
+from src.services.retrieval_evaluation.metrics import constraint_match_at_k, percentile, ranking_metrics_at_k
 
 QUERIES_PATH = Path(__file__).resolve().parent / "queries.json"
 ALL_MODES: Tuple[RetrievalMode, ...] = (
@@ -89,6 +89,8 @@ def summarize_mode_records(
 
     exact_at_5 = [record["exact_at_5"] for record in succeeded if record["exact_at_5"] is not None]
     exact_at_10 = [record["exact_at_10"] for record in succeeded if record["exact_at_10"] is not None]
+    ndcg_at_10 = [record["ndcg_at_10"] for record in succeeded if record.get("ndcg_at_10") is not None]
+    mrr_at_10 = [record["mrr_at_10"] for record in succeeded if record.get("mrr_at_10") is not None]
     latencies = [record["latency_ms"] for record in succeeded if record["latency_ms"] is not None]
 
     per_constraint: Dict[str, List[float]] = defaultdict(list)
@@ -115,6 +117,8 @@ def summarize_mode_records(
         "graph_enabled_rate": round(graph_hits / denominator, 4) if succeeded else None,
         "exact_constraint_match_at_5": _mean_or_none(exact_at_5),
         "exact_constraint_match_at_10": _mean_or_none(exact_at_10),
+        "ndcg_at_10": _mean_or_none(ndcg_at_10),
+        "mrr_at_10": _mean_or_none(mrr_at_10),
         "per_constraint_match_at_10": {
             key: _mean_or_none(values) for key, values in sorted(per_constraint.items())
         },
@@ -182,8 +186,10 @@ async def execute_run(run_id: int, mode_name: str, top_k: int = DEFAULT_TOP_K) -
                         generate_llm_answer=False,
                     )
                     results = response.get("results") or []
+                    cutoff_10 = min(10, top_k)
                     exact_5, _ = constraint_match_at_k(results, constraints, cutoff=5)
-                    exact_10, per_constraint_10 = constraint_match_at_k(results, constraints, cutoff=min(10, top_k))
+                    exact_10, per_constraint_10 = constraint_match_at_k(results, constraints, cutoff=cutoff_10)
+                    ndcg_10, mrr_10 = ranking_metrics_at_k(results, constraints, cutoff=cutoff_10)
                     mode_records.append(
                         {
                             "query_id": entry["id"],
@@ -195,6 +201,8 @@ async def execute_run(run_id: int, mode_name: str, top_k: int = DEFAULT_TOP_K) -
                             "latency_ms": float(response.get("latency_ms") or 0.0),
                             "exact_at_5": round(exact_5, 4) if exact_5 is not None else None,
                             "exact_at_10": round(exact_10, 4) if exact_10 is not None else None,
+                            "ndcg_at_10": round(ndcg_10, 4) if ndcg_10 is not None else None,
+                            "mrr_at_10": round(mrr_10, 4) if mrr_10 is not None else None,
                             "per_constraint_at_10": {key: round(val, 4) for key, val in per_constraint_10.items()},
                         }
                     )

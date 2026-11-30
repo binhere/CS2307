@@ -28,7 +28,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from metrics import constraint_match_at_k, percentile  # noqa: E402
+from metrics import constraint_match_at_k, percentile, ranking_metrics_at_k  # noqa: E402
 
 DEFAULT_BACKEND_URL = os.environ.get("EVAL_BACKEND_URL", "http://localhost:8001")
 DEFAULT_QUERIES_PATH = SCRIPT_DIR / "queries.json"
@@ -139,6 +139,8 @@ def summarize_results(
 
     exact_at_5 = [record["exact_constraint_match_at_5"] for record in succeeded if record["exact_constraint_match_at_5"] is not None]
     exact_at_10 = [record["exact_constraint_match_at_10"] for record in succeeded if record["exact_constraint_match_at_10"] is not None]
+    ndcg_at_10 = [record["ndcg_at_10"] for record in succeeded if record.get("ndcg_at_10") is not None]
+    mrr_at_10 = [record["mrr_at_10"] for record in succeeded if record.get("mrr_at_10") is not None]
     latencies = [record["latency_ms"] for record in succeeded if record["latency_ms"] is not None]
 
     per_constraint_bucket: Dict[str, List[float]] = defaultdict(list)
@@ -168,6 +170,8 @@ def summarize_results(
         "graph_enabled_rate": round(graph_count / denominator, 4) if succeeded else None,
         "exact_constraint_match_at_5": mean_or_none(exact_at_5),
         "exact_constraint_match_at_10": mean_or_none(exact_at_10),
+        "ndcg_at_10": mean_or_none(ndcg_at_10),
+        "mrr_at_10": mean_or_none(mrr_at_10),
         "per_constraint_match_at_10": {
             key: mean_or_none(values) for key, values in sorted(per_constraint_bucket.items())
         },
@@ -270,8 +274,10 @@ def evaluate_queries(
                 endpoint, query_text, top_k, timeout_seconds, retrieval_mode=retrieval_mode
             )
             results = data.get("results") or []
+            cutoff_10 = min(10, top_k)
             exact_5, _ = constraint_match_at_k(results, constraints, cutoff=5)
-            exact_10, per_constraint_10 = constraint_match_at_k(results, constraints, cutoff=min(10, top_k))
+            exact_10, per_constraint_10 = constraint_match_at_k(results, constraints, cutoff=cutoff_10)
+            ndcg_10, mrr_10 = ranking_metrics_at_k(results, constraints, cutoff=cutoff_10)
             latency_ms = data.get("latency_ms", client_latency_ms)
             records.append(
                 {
@@ -288,6 +294,8 @@ def evaluate_queries(
                     "client_latency_ms": client_latency_ms,
                     "exact_constraint_match_at_5": round(exact_5, 4) if exact_5 is not None else None,
                     "exact_constraint_match_at_10": round(exact_10, 4) if exact_10 is not None else None,
+                    "ndcg_at_10": round(ndcg_10, 4) if ndcg_10 is not None else None,
+                    "mrr_at_10": round(mrr_10, 4) if mrr_10 is not None else None,
                     "per_constraint_match_at_10": {key: round(value, 4) for key, value in per_constraint_10.items()},
                     "results": results,
                 }

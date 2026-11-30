@@ -20,6 +20,7 @@ from metrics import (  # noqa: E402
     percentile,
     pool_recall_at_k,
     precision_at_k,
+    ranking_metrics_at_k,
 )
 from score_judgments import load_judgments, score_run  # noqa: E402
 
@@ -106,6 +107,18 @@ class ConstraintCheckerTests(unittest.TestCase):
             check_listing_constraints(listing, {"required_features": ["near_school", "terrace", "elevator", "garage"]})["features"]
         )
         self.assertFalse(check_listing_constraints(listing, {"required_features": ["near_metro"]})["features"])
+
+    def test_ranking_metrics_at_k_rewards_top_exact_match_and_higher_partial_ratio(self) -> None:
+        constraints = {"property_types": ["Căn hộ"], "min_bedrooms": 2, "max_price": 5.0, "locations": ["Thủ Đức"]}
+        exact = {"property_type": "Căn hộ chung cư", "bedrooms": 2, "price_range": 4.2, "former_admin_area": "Thành phố Thủ Đức"}
+        three_of_four = {"property_type": "Căn hộ chung cư", "bedrooms": 2, "price_range": 4.8, "district": "Phường Gia Định"}
+        two_of_four = {"property_type": "Căn hộ chung cư", "bedrooms": 1, "price_range": 4.8, "district": "Phường Gia Định"}
+
+        ndcg_good, mrr_good = ranking_metrics_at_k([exact, three_of_four, two_of_four], constraints, cutoff=3)
+        ndcg_swapped, mrr_swapped = ranking_metrics_at_k([two_of_four, three_of_four, exact], constraints, cutoff=3)
+        self.assertAlmostEqual(mrr_good, 1.0)
+        self.assertAlmostEqual(mrr_swapped, 1.0 / 3.0)
+        self.assertGreater(ndcg_good, ndcg_swapped)
 
 
 class JudgmentScoringTests(unittest.TestCase):

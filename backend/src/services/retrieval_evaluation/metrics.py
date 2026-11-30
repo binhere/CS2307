@@ -310,3 +310,50 @@ def constraint_match_at_k(
         for key in active_keys
     }
     return exact_rate, per_constraint_rates
+
+
+def ranking_metrics_at_k(
+    listings: Sequence[Dict[str, Any]],
+    constraints: Dict[str, Any],
+    cutoff: int = 10,
+) -> Tuple[Optional[float], Optional[float]]:
+    """Compute continuous-relevance nDCG@K and exact-match MRR@K for one query.
+
+    Each returned listing at rank ``i`` receives continuous relevance
+    ``r_i = matched_constraints / total_constraints`` in ``[0, 1]``. Because every
+    benchmark query is verified to have at least ``cutoff`` exact matches in the
+    catalog, the ideal list has ``r_i = 1.0`` at every position ``1..cutoff``.
+    MRR@K uses the first exact-matching listing (``r_i == 1.0``) within top-K.
+
+    Args:
+        listings: Ranked listings returned by ``HybridSearchService.search``.
+        constraints: Expected constraint dictionary for the query.
+        cutoff: Cutoff K (default 10).
+
+    Returns:
+        Tuple ``(ndcg_at_k, mrr_at_k)``, or ``(None, None)`` when ``constraints`` has
+        no objective checks.
+    """
+    if not constraints or cutoff <= 0:
+        return None, None
+    sample_keys = check_listing_constraints({}, constraints).keys()
+    if not sample_keys:
+        return None, None
+    top_listings = listings[:cutoff]
+    if not top_listings:
+        return 0.0, 0.0
+
+    ideal_dcg = sum(1.0 / math.log2(rank_index + 1) for rank_index in range(1, cutoff + 1))
+    dcg = 0.0
+    reciprocal_rank = 0.0
+
+    for rank_index, listing in enumerate(top_listings, start=1):
+        checks = check_listing_constraints(listing, constraints)
+        total_constraints = len(checks)
+        matched_constraints = sum(1 for passed in checks.values() if passed)
+        relevance = matched_constraints / total_constraints if total_constraints > 0 else 0.0
+        dcg += relevance / math.log2(rank_index + 1)
+        if reciprocal_rank == 0.0 and matched_constraints == total_constraints and total_constraints > 0:
+            reciprocal_rank = 1.0 / rank_index
+
+    return (dcg / ideal_dcg if ideal_dcg > 0.0 else 0.0), reciprocal_rank
