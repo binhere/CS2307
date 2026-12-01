@@ -10,7 +10,7 @@ Location fields are checked together against the official 2025 wards (see places
 geography.py): an old ward name becomes its new ward, a missing former district is filled in when
 the ward came from one district only, the pair must agree, and coordinates must lie in the city and
 near the ward. A geocoder, when given, fills missing coordinates from the street; the posting
-routes pass none, and scheduled_geocoding.py looks the street up after the listing is saved.
+routes pass none, and geocoding_step.py looks the street up after the listing is saved.
 """
 
 from __future__ import annotations
@@ -434,7 +434,7 @@ def validate_listing(document: Any, index: int, today: date, geocoder: Optional[
         today: Today's date in Vietnam; a missing posted_date becomes today, a later one is refused.
         geocoder: Finds coordinates from the street when none were given; None to skip (the form
             picks a point on its map, and listings saved without one are looked up later by
-            scheduled_geocoding.py).
+            geocoding_step.py).
 
     Returns:
         ListingReport: The canonical listing with every error, warning and conversion.

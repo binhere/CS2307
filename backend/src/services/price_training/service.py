@@ -7,9 +7,10 @@ run is recorded as rejected. No model ships in the image, so the first run has n
 and is deployed as soon as there are enough listings. Every outcome, with its counts, metrics, duration and memory, goes
 to price_model_runs for the "Lịch sử huấn luyện" tab.
 
-The schedule checks every PRICE_TRAINING_CHECK_SECONDS whether today's 02:00 (Vietnam time) run
-has happened, and runs it when not; that run trains only when at least 10% of the training rows
-are new to the served model. "Huấn luyện ngay" always trains. Training runs inside the API process
+The schedule sleeps until each 02:00 (Vietnam time) and then runs the day's training, which trains
+only when at least 10% of the training rows are new to the served model; shortly after startup it
+also checks once, so a slot that passed while the backend was down still runs.
+PRICE_TRAINING_SCHEDULE_ENABLED=false turns the schedule off. "Huấn luyện ngay" always trains. Training runs inside the API process
 (scikit-learn on a few thousand rows takes seconds) on a worker thread.
 """
 
@@ -40,8 +41,9 @@ from src.settings.config import config_value
 VIETNAM = timezone(timedelta(hours=7))
 SCHEDULE_HOUR = 2
 NEW_DATA_SHARE = 0.10
-DEFAULT_CHECK_SECONDS = 3600.0
 STARTUP_DELAY_SECONDS = 300.0
+# Wake a little after the slot, so the slot's own instant already counts as reached.
+SLOT_MARGIN_SECONDS = 5.0
 # A run takes about a minute; one still "running" after this died with its process.
 STALE_RUN_MINUTES = 30
 MINIMUM_TRAINING_ROWS = 200
@@ -227,24 +229,33 @@ def start_manual_run(user: Dict[str, Any]) -> Optional[int]:
     return repository.start_run("manual", int(user["id"]), user.get("display_name") or user.get("username"))
 
 
-def configured_check_seconds() -> float:
-    """Seconds between schedule checks, from PRICE_TRAINING_CHECK_SECONDS; 0 or less turns the schedule off."""
-    value = config_value("PRICE_TRAINING_CHECK_SECONDS", "")
-    if value in (None, ""):
-        return DEFAULT_CHECK_SECONDS
-    try:
-        return float(value)
-    except ValueError:
-        logger.warning("PRICE_TRAINING_CHECK_SECONDS={!r} is not a number; using {} s", value, DEFAULT_CHECK_SECONDS)
-        return DEFAULT_CHECK_SECONDS
+def is_schedule_enabled() -> bool:
+    """Whether the daily schedule runs, from PRICE_TRAINING_SCHEDULE_ENABLED (default true).
+
+    Returns:
+        bool: False for "false", "0", "no" or "off"; "Huấn luyện ngay" works either way.
+    """
+    return str(config_value("PRICE_TRAINING_SCHEDULE_ENABLED", "true")).strip().lower() not in {"false", "0", "no", "off"}
 
 
-async def check_schedule_periodically(check_seconds: float, first_delay_seconds: float,
-                                      served_model: Callable[[], Optional[ServedModel]]) -> None:
-    """Check the schedule after a delay, then every check_seconds, until cancelled; failures are logged.
+def seconds_until_next_slot(now: datetime) -> float:
+    """How long to sleep until just after the next 02:00 in Vietnam.
 
     Args:
-        check_seconds: Seconds between checks.
+        now: The current moment (timezone-aware).
+
+    Returns:
+        float: Seconds until the next slot plus SLOT_MARGIN_SECONDS.
+    """
+    next_slot = latest_slot(now) + timedelta(days=1)
+    return (next_slot - now).total_seconds() + SLOT_MARGIN_SECONDS
+
+
+async def train_on_schedule(first_delay_seconds: float, served_model: Callable[[], Optional[ServedModel]]) -> None:
+    """Check once shortly after startup (a slot passed while the backend was down still runs), then
+    sleep until each next 02:00 and check again, until cancelled; failures are logged.
+
+    Args:
         first_delay_seconds: Wait before the first check, so startup stays quick.
         served_model: Returns the ServedModel to beat, or None before the first deployed model.
     """
@@ -254,7 +265,7 @@ async def check_schedule_periodically(check_seconds: float, first_delay_seconds:
             await run_in_threadpool(run_scheduled_if_due, served_model)
         except Exception:
             logger.exception("Checking the price model training schedule failed")
-        await asyncio.sleep(check_seconds)
+        await asyncio.sleep(seconds_until_next_slot(datetime.now(timezone.utc)))
 
 
 class ScheduledTraining:
@@ -269,11 +280,9 @@ class ScheduledTraining:
         Args:
             served_model: Returns the ServedModel to beat, or None before the first deployed model.
         """
-        check_seconds = configured_check_seconds()
-        if check_seconds <= 0 or self._task is not None:
+        if not is_schedule_enabled() or self._task is not None:
             return
-        self._task = asyncio.get_running_loop().create_task(
-            check_schedule_periodically(check_seconds, min(STARTUP_DELAY_SECONDS, check_seconds), served_model))
+        self._task = asyncio.get_running_loop().create_task(train_on_schedule(STARTUP_DELAY_SECONDS, served_model))
 
     async def stop(self) -> None:
         """Cancel the schedule and wait for it to end."""

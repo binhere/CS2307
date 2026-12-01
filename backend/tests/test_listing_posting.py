@@ -1,7 +1,7 @@
 """Posting a listing: photo checks, the stored row, storage failures and the posting endpoint.
 
-A posted listing must land as a "user" row the catalog seed never deletes, with photos the
-existing image route can serve, and a failed save must not leave orphan photos behind.
+A posted listing must land as a "user" row with photos the existing image route can serve, hand
+itself to the background steps, and a failed save must not leave orphan photos behind.
 """
 
 import asyncio
@@ -145,29 +145,6 @@ class SaveTests(unittest.TestCase):
             storage.save_listing(valid_listing(), self.photos(), 7)
         self.assertEqual(sorted(images.removed), sorted(images.stored))
 
-    def test_the_vector_is_stored_when_the_embedding_service_answers(self):
-        class FakeModel:
-            model_name = "fake-embedding"
-
-            def __init__(self, vectors):
-                self.vectors = vectors
-
-            def encode(self, texts, kind):
-                assert kind == "passage"
-                return self.vectors
-
-        database = FakeDatabase()
-        database.fetch_mappings = lambda query, **parameters: [{"search_text": "Căn hộ Cát Lái"}]
-        with patch.object(storage, "postgres_client", database), patch.object(storage, "embedding_model", FakeModel([[0.5, 0.25]])), \
-                patch.object(storage.dashboard_refresher, "request") as refresh:
-            self.assertTrue(storage.embed_listing(9000000001))
-        self.assertEqual(database.writes[0][1]["embedding"], "[0.50000000,0.25000000]")
-        refresh.assert_called_once_with()  # the data dashboard counts listings with a vector
-        with patch.object(storage, "postgres_client", database), patch.object(storage, "embedding_model", FakeModel(None)), \
-                patch.object(storage.dashboard_refresher, "request") as refresh:
-            self.assertFalse(storage.embed_listing(9000000001))
-        refresh.assert_not_called()
-
 
 class SemanticSearchGateTests(unittest.TestCase):
     def test_every_listing_counts_now_that_listings_come_from_users(self):
@@ -201,18 +178,22 @@ class PostingApiTests(unittest.TestCase):
                 app.dependency_overrides.pop(get_current_user, None)
 
         with patch.object(storage, "minio_client", images or FakeImageStore()), \
-                patch.object(storage, "postgres_client", database or FakeDatabase()), \
-                patch.object(storage, "embed_listing", lambda listing_id: True):
+                patch.object(storage, "postgres_client", database or FakeDatabase()):
             return asyncio.run(send())
 
     def test_a_valid_listing_is_saved(self):
         from src.api.v1.endpoints.listings import view_listings
 
-        with patch.object(view_listings.dashboard_refresher, "request") as refresh:
+        steps = (view_listings.embedding_step, view_listings.geocoding_step, view_listings.enrichment_step,
+                 view_listings.dashboard_refresher)
+        with patch.object(steps[0], "request") as embedding, patch.object(steps[1], "request") as geocoding, \
+                patch.object(steps[2], "request") as enrichment, patch.object(steps[3], "request") as dashboard:
             response = self.post(PLAN_EXAMPLE, [image_bytes(1280, 960)], [image_bytes(480, 360)], user={"id": 7, "username": "lan"})
         self.assertEqual(response.status_code, 201, response.text)
         self.assertEqual(response.json()["data"]["id"], 9000000001)
-        refresh.assert_called_once_with()  # the data dashboard is rebuilt once the upload settles
+        # The background steps take the saved listing from here, each once.
+        for request in (embedding, geocoding, enrichment, dashboard):
+            request.assert_called_once_with()
 
     def test_refusals_carry_a_reason(self):
         user = {"id": 7, "username": "lan"}

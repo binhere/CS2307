@@ -172,8 +172,7 @@ function OverviewSection({ snapshot }: { snapshot: MonitoringSnapshot }) {
   return (
     <DashboardSection title="Tổng quan">
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
-        <StatTile label="Tin trong kho" value={formatNumber(kpis.listings)}
-          meta={kpis.loaded_at ? `Nạp lúc ${formatMoment(kpis.loaded_at)}` : "Chưa nạp"} />
+        <StatTile label="Tin trong kho" value={formatNumber(kpis.listings)} meta="Tin đang hiển thị" />
         <StatTile label="Tin có vector" value={formatNumber(kpis.embedded)} meta={`${share(kpis.embedded)} kho tin`} />
         <StatTile label="Tin trong đồ thị" value={kpis.graph_listings === null ? "Không kết nối" : formatNumber(kpis.graph_listings)}
           meta="Neo4j" />

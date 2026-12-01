@@ -1,23 +1,22 @@
-"""The scheduled job that fills in coordinates of posted listings saved without them.
+"""The background step that fills in coordinates of posted listings saved without them.
 
 It must store only points in or near the listing's ward, remember addresses it cannot find so they
-are not asked again, leave the rest for the next pass when the geocoder is down, and run in one
-backend process at a time.
+are not asked again, leave the rest for a retry when the geocoder is down, and hand found points on
+to the enrichment step and the dashboard. Locking and retry timing are BackgroundStep's (test_background_step.py).
 """
 
-import asyncio
 import unittest
 from unittest.mock import patch
 
 import requests
 
-from src.services.listing_submission import scheduled_geocoding
-from src.services.listing_submission.scheduled_geocoding import (
+from src.services.listing_submission import geocoding_step
+from src.services.listing_submission.geocoding_step import (
     address_queries,
-    configured_interval_seconds,
     fill_missing_coordinates,
+    is_geocoding_enabled,
     locate_listing,
-    run_locked_pass,
+    locate_pending,
 )
 
 # A point in Phường Cát Lái, and one in the old District 1, far from it.
@@ -92,7 +91,7 @@ class FillMissingCoordinatesTests(unittest.TestCase):
             {"id": 9000000002, "submission": '{"ward": "Phường Cát Lái", "metadata": {"street": "Đường Lạ"}}'},
         ])
         geocoder = FakeGeocoder({query("Đường Số 60"): IN_CAT_LAI})
-        with patch.object(scheduled_geocoding, "postgres_client", database):
+        with patch.object(geocoding_step, "postgres_client", database):
             outcomes = fill_missing_coordinates(geocoder, batch_size=50)
         self.assertEqual(outcomes, {"found": 1, "not_found": 1})
         self.assertEqual(database.batch_limits, [50])
@@ -108,113 +107,35 @@ class FillMissingCoordinatesTests(unittest.TestCase):
             {"id": 9000000003, "submission": submission()},
         ])
         geocoder = FakeGeocoder({query("Đường Số 60"): IN_CAT_LAI, query("Đường Khác"): requests.ConnectionError("down")})
-        with patch.object(scheduled_geocoding, "postgres_client", database):
+        with patch.object(geocoding_step, "postgres_client", database):
             outcomes = fill_missing_coordinates(geocoder)
         self.assertEqual(outcomes, {"found": 1, "unavailable": 1})
         self.assertEqual([update["id"] for update in database.updates], [9000000001])
 
 
-class FakeResult:
-    def __init__(self, value):
-        self.value = value
+class PassTests(unittest.TestCase):
+    def test_found_points_ask_the_enrichment_step_and_the_dashboard_for_a_pass(self):
+        with patch.object(geocoding_step, "fill_missing_coordinates", return_value={"found": 2, "not_found": 1}), \
+                patch.object(geocoding_step.enrichment_step, "request") as enrichment, \
+                patch.object(geocoding_step.dashboard_refresher, "request") as dashboard:
+            result = locate_pending(FakeGeocoder({}), batch_size=3)
+        self.assertEqual((result.done, result.has_more, result.is_failed), (3, True, False))
+        enrichment.assert_called_once_with()
+        dashboard.assert_called_once_with()
 
-    def scalar(self):
-        return self.value
+    def test_a_silent_geocoder_makes_the_step_retry_and_asks_nothing_downstream(self):
+        with patch.object(geocoding_step, "fill_missing_coordinates", return_value={"not_found": 1, "unavailable": 1}), \
+                patch.object(geocoding_step.enrichment_step, "request") as enrichment, \
+                patch.object(geocoding_step.dashboard_refresher, "request") as dashboard:
+            result = locate_pending(FakeGeocoder({}), batch_size=100)
+        self.assertEqual((result.done, result.has_more, result.is_failed), (1, False, True))
+        enrichment.assert_not_called()
+        dashboard.assert_not_called()
 
-
-class FakeConnection:
-    """A SQLAlchemy 1.4 Connection (no commit()): records statements and execution options, and
-    answers the lock query with whether the lock is free."""
-
-    def __init__(self, is_lock_free):
-        self.is_lock_free, self.statements, self.options = is_lock_free, [], {}
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exception_details):
-        return False
-
-    def execution_options(self, **options):
-        self.options.update(options)
-        return self
-
-    def execute(self, statement, parameters):
-        self.statements.append(str(statement))
-        return FakeResult(self.is_lock_free)
-
-
-class FakeEngine:
-    def __init__(self, connection):
-        self.connection = connection
-
-    def connect(self):
-        return self.connection
-
-
-class FakeClient:
-    def __init__(self, connection):
-        self.engine = FakeEngine(connection)
-
-
-class LockedPassTests(unittest.TestCase):
-    def test_a_pass_runs_only_with_the_lock_and_releases_it(self):
-        connection = FakeConnection(is_lock_free=True)
-        with patch.object(scheduled_geocoding, "postgres_client", FakeClient(connection)), \
-                patch.object(scheduled_geocoding, "fill_missing_coordinates", return_value={"found": 2}) as fill, \
-                patch.object(scheduled_geocoding.dashboard_refresher, "request") as refresh:
-            self.assertEqual(run_locked_pass(FakeGeocoder({})), {"found": 2})
-        fill.assert_called_once()
-        refresh.assert_called_once_with()  # the data dashboard measures coordinates
-        self.assertIn("pg_try_advisory_lock", connection.statements[0])
-        self.assertIn("pg_advisory_unlock", connection.statements[-1])
-        self.assertEqual(connection.options, {"isolation_level": "AUTOCOMMIT"})
-
-    def test_another_process_holding_the_lock_skips_the_pass(self):
-        connection = FakeConnection(is_lock_free=False)
-        with patch.object(scheduled_geocoding, "postgres_client", FakeClient(connection)), \
-                patch.object(scheduled_geocoding, "fill_missing_coordinates") as fill:
-            self.assertIsNone(run_locked_pass(FakeGeocoder({})))
-        fill.assert_not_called()
-        self.assertEqual(len(connection.statements), 1)
-
-
-class ScheduleTests(unittest.TestCase):
-    def test_the_interval_comes_from_the_setting(self):
-        for value, expected in (("", 300.0), ("60", 60.0), ("0", 0.0), ("soon", 300.0)):
-            with patch.object(scheduled_geocoding, "config_value", return_value=value):
-                self.assertEqual(configured_interval_seconds(), expected)
-
-    def test_passes_repeat_survive_failures_and_stop_when_cancelled(self):
-        calls = []
-
-        def run_pass(geocoder):
-            calls.append(geocoder)
-            if len(calls) == 1:
-                raise RuntimeError("database down")
-            return {"found": 1}
-
-        async def run_for_a_while():
-            with patch.object(scheduled_geocoding, "run_locked_pass", run_pass):
-                task = asyncio.create_task(scheduled_geocoding.fill_missing_coordinates_periodically(0.01, "geocoder"))
-                while len(calls) < 3:
-                    await asyncio.sleep(0.01)
-                task.cancel()
-                with self.assertRaises(asyncio.CancelledError):
-                    await task
-
-        asyncio.run(run_for_a_while())
-        self.assertGreaterEqual(len(calls), 3)
-
-    def test_a_zero_interval_turns_the_job_off(self):
-        async def start_and_stop():
-            job = scheduled_geocoding.ScheduledGeocoding()
-            with patch.object(scheduled_geocoding, "config_value", return_value="0"):
-                job.start()
-            self.assertIsNone(job._task)
-            await job.stop()
-
-        asyncio.run(start_and_stop())
+    def test_the_step_can_be_turned_off_for_local_runs(self):
+        for value, expected in (("true", True), ("", True), ("false", False), ("0", False), ("off", False)):
+            with patch.object(geocoding_step, "config_value", return_value=value):
+                self.assertEqual(is_geocoding_enabled(), expected, value)
 
 
 if __name__ == "__main__":

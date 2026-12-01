@@ -76,7 +76,7 @@
 ### 2.3. Triển khai (Deployment)
 
 - Toàn bộ hạ tầng chạy qua **Docker Compose** (`docker-compose.yml`): `postgres`, `minio` + `minio-init`, `backend`, và `neo4j` + `neo4j-import-init` (chỉ khởi động khi bật profile `graph-tools` hoặc `graph-search`).
-- Backend container tự **chạy Alembic migration** trước khi khởi động Gunicorn (không cần thao tác tay khi deploy).
+- Backend **không tự chạy migration** khi khởi động: Docker Compose chạy service `migrate` (`alembic upgrade head`) trước backend, và khi deploy, migration cũng chạy ở một bước riêng trước khi backend khởi động.
 - Healthcheck cho từng service (`pg_isready`, MinIO `/minio/health/ready`, Neo4j HTTP, backend `/`).
 - Hai cách chạy: (1) toàn bộ qua Docker Compose, hoặc (2) chỉ chạy hạ tầng (Postgres/MinIO/Neo4j) bằng Docker, backend chạy local với hot-reload (`uvicorn --reload`) để phát triển nhanh.
 

@@ -19,8 +19,8 @@ deployment and inference pipelines fit together.
 | `data/v3/` | Dataset the backend imports today (6,703 listings) and its build inputs |
 | `databases/` | Local Neo4j, PostgreSQL and MinIO loaders for `data/gold` (PowerShell) |
 | `price_prediction/` | Offline price model experiments on `data/v3` (output git-ignored). The backend ships no model: it trains its own from posted listings in `backend/src/services/price_training/` |
-| `deploy/` | Embedding and seed images and the runtime contract of all images; see `deploy/README.md` |
-| `.github/workflows/` | Image builds on push to `main` (`main-build`, `embedding-build`, `seed-build`) |
+| `deploy/` | Embedding image and the runtime contract of all images; see `deploy/README.md` |
+| `.github/workflows/` | Image builds on push to `main` (`main-build`, `embedding-build`) |
 | `docs/` | Standalone documentation (Vietnamese) |
 
 - Directory names are lowercase (`data/`, not `Data/`). macOS ignores case, Linux does not:
@@ -43,12 +43,11 @@ docker compose exec backend python scripts/build_search_index.py \
 
 cd backend && python -m pytest -q          # backend tests; run WITHOUT a local .env (see pitfalls)
 cd frontend && npx tsc --noEmit && npm test && npm run build   # npm test: node --test, no extra dependency
-python -m pytest deploy/seed/tests         # seed build/load tests
 ```
 
 A push to `main` that touches `backend/` or `frontend/` **deploys**: `main-build.yml` runs the backend
-tests, starts both images read-only, pushes them, and the deployment rolls them out. The embedding and seed
-images are built automatically but deployed only by hand (`deploy/README.md` explains why).
+tests, starts both images read-only, pushes them, and the deployment rolls them out. The embedding image
+is built automatically but deployed only by hand (`deploy/README.md` explains why).
 
 ## Code conventions (all languages)
 
@@ -89,37 +88,44 @@ images are built automatically but deployed only by hand (`deploy/README.md` exp
 - The AI settings page lists the models a user's key can use live (`POST /v1/llm/models` asks the
   provider's `GET /models`, `src/services/llm/model_catalog.py` drops embedding, speech and image models).
   Model names change every few months: never hard-code a model list.
-- **Listings come only from users** (the `/dang-tin` form and zip uploads); the catalog seed still exists
-  but is no longer the data source. After a listing is saved the server embeds it, finds its coordinates
-  when missing (`scheduled_geocoding.py`) and enriches it (`src/services/listing_enrichment/`): its 5
+- **Background work is event-driven: nothing polls on a timer.** Every step is a `BackgroundStep`
+  (`src/services/background_step.py`): `request()` from any thread, nearby requests gathered (throttled, or
+  debounced for the dashboard), one pass at a time behind its own advisory lock, a full batch chains the next
+  pass, a failing service retries with a growing delay (1 → 30 min), and each step runs one pass at startup to
+  finish work left before a restart. The chain: posting a listing requests embedding, geocoding, enrichment and
+  the dashboard; geocoding that finds coordinates requests enrichment; embedding, geocoding and enrichment
+  passes that changed something request the dashboard. A new step follows the same pattern; never add a
+  polling loop. Only the price model's daily 02:00 run is time-based (it sleeps until the next slot).
+- **Listings come only from users** (the `/dang-tin` form and zip uploads). After a listing is saved
+  the server embeds it (`listing_submission/embedding_step.py`, one listing at a time), finds its coordinates
+  when missing (`geocoding_step.py`) and enriches it (`src/services/listing_enrichment/`): its 5
   nearest amenities per category from `listing_enrichment/reference/amenities.json` (OpenStreetMap; drive
   = straight line × a per-category road factor measured with OSRM, rebuilt by
   `scripts/export_amenity_reference.py`) into `listing_amenity_distances`, and its Neo4j node with ward,
   former district, street, 150 m cell and amenity relationships (`listing_enrichment/graph.py`, same model
   as `scripts/neo4j/import_search_graph.cypher`). Semantic search runs once any listing has a vector.
 - **Embeddings are fixed on the server** (`qwen3-embedding:0.6b`, 1024 dimensions, CPU via the
-  `embedding` service) and never use a user's key. The server embeds search queries and, in the
-  background, each listing a user posts (`/dang-tin`); the catalog's vectors are computed on a powerful
-  developer machine with `deploy/seed/embed_catalog.sh`
-  and committed (`data/gold/listing_embeddings.*`). Re-run it after any change to the dataset or to
-  `src/search/text_builder.py`: CI refuses stale vectors. Changing the model, the Ollama version or the
-  query/passage prefixes requires re-embedding the whole catalog.
+  `embedding` service) and never use a user's key. The server embeds search queries and, through the
+  embedding step, every listing without a vector. Changing the model, the Ollama version or the
+  query/passage prefixes requires re-embedding every listing (`deploy/README.md`).
 - The rule-based query parser only accepts places listed in `src/search/known_locations.json`;
   regenerate it with `scripts/export_known_locations.py` after `data/v3/graph` changes.
 - Posted listings (`src/services/listing_submission/`) are checked against Ho Chi Minh City's official
   2025 wards, the old-ward mapping and ward boundaries in `listing_submission/reference/`, built by
   `scripts/export_address_reference.py` from public sources; validation makes no network call. Listings
-  saved without coordinates get them later from a job inside the backend (`scheduled_geocoding.py`, every
-  `GEOCODING_INTERVAL_SECONDS`, one process at a time through an advisory lock) that asks Nominatim
-  (1 request/second on the public server). The same user posting the same content again gets 409 with the
+  saved without coordinates get them from the geocoding step (`geocoding_step.py`; `GEOCODING_ENABLED=false`
+  turns it off), which asks Nominatim (1 request/second on the public server). The same user posting the same content again gets 409 with the
   earlier id (`content_fingerprint`), so re-uploading a fixed zip posts only the listings that failed.
 - Neo4j queries go through `_timed_query()` so they carry the configured timeout.
 - The data dashboard (`/du-lieu`, `GET /v1/monitoring`) only reads the snapshot stored in `monitoring_snapshots`;
-  a visit never computes it. `monitoring/dashboard_refresh.py` builds it on the first deploy (none stored) and on
-  request: posting a listing, storing its embedding and finding coordinates call `dashboard_refresher.request()`
-  (one rebuild 60 s after the last call), a deployed training run calls it with `is_immediate=True`. Code that
-  writes a column the dashboard measures must call it too; direct database writes are not watched.
-- The price model is retrained inside the backend (`src/services/price_training/`), daily at 02:00 Vietnam time when
+  a visit never computes it. `monitoring/dashboard_refresh.py` is a debounced step: it builds the snapshot on the
+  first deploy (none stored) and 60 s after the last request; a deployed training run requests it with
+  `is_immediate=True`. Code that writes a column the dashboard measures must request it too; direct database
+  writes are not watched.
+- Full-text ranking reads the stored `properties.search_vector` (generated from `search_text`, GIN-indexed); never
+  rank with `to_tsvector(search_text)` at query time: it re-parses every listing on every search.
+- The price model is retrained inside the backend (`src/services/price_training/`), daily at 02:00 Vietnam time
+  (`PRICE_TRAINING_SCHEDULE_ENABLED=false` turns the schedule off) when
   at least 10% of the training rows are new, or by "Huấn luyện ngay" (`POST /v1/models/price/train`, signed-in users).
   A run's model is served only when its R² beats the served model on the fixed holdout set
   (`price_training_holdout`); runs, reports and deployed models live in `price_model_runs`. No model ships in
@@ -155,9 +161,9 @@ images are built automatically but deployed only by hand (`deploy/README.md` exp
 - `minio/minio` and `minio/mc` are gone from Docker Hub; compose uses the Chainguard images.
 - The listing price in `data/v3` (and the crawl's card price) can be wrong: the crawler takes the
   first amount in the title (e.g. rent "HĐT 300 triệu/th" instead of "giá 170 tỷ").
-- Image keys: `data/v3` stores them in Unicode NFD (macOS file names), the manifest and MinIO in
-  NFC; the strings look identical but never match. The seed takes keys from
-  `data/gold/images_manifest.csv` (NFC). 184 v3 listings also list old-dataset photos that do not exist.
+- Image keys: `data/v3` stores them in Unicode NFD (macOS file names), the object store in NFC; the strings
+  look identical but never match, so normalise before comparing. 184 v3 listings also list old-dataset
+  photos that do not exist.
 - `docker run --env-file` and `kubectl --from-env-file` keep a trailing `# comment` as part of the
   value; keep comments on their own line in `.env.example`.
 - Search quality: parsed price/ward/bedroom constraints only re-rank candidates; candidate

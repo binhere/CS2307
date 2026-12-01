@@ -66,8 +66,6 @@ price_prediction/artifacts/
 /images.zip
 data/upload/
 
-# Deployment operator's notes: kept local, out of the shared repository
-.claude/skills/catalog-update/
 
 # UI review screenshots (images are never committed; the reports reference them locally)
 docs/ui-ux/**/screenshots/

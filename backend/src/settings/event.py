@@ -16,6 +16,19 @@ llm_model = LLModel()
 postgres_client = PostgresConnector(config=config)
 
 
+def background_steps() -> list:
+    """The event-driven background steps (src/services/background_step.py), in pipeline order.
+
+    Returns:
+        list: The embedding, geocoding, enrichment and dashboard snapshot steps.
+    """
+    from src.services.listing_enrichment.service import enrichment_step
+    from src.services.listing_submission.embedding_step import embedding_step
+    from src.services.listing_submission.geocoding_step import geocoding_step
+    from src.services.monitoring.dashboard_refresh import dashboard_refresher
+    return [embedding_step, geocoding_step, enrichment_step, dashboard_refresher]
+
+
 def create_start_app_handler(app: FastAPI) -> Callable:  # noqa
     async def start_app():
         minio_client.start()
@@ -29,14 +42,11 @@ def create_start_app_handler(app: FastAPI) -> Callable:  # noqa
         from src.services.auth.demo_account import ensure_demo_account_at_startup
         # bcrypt and the database are blocking; the demo account is optional at startup.
         await run_in_threadpool(ensure_demo_account_at_startup)
-        from src.services.listing_submission.scheduled_geocoding import scheduled_geocoding
-        scheduled_geocoding.start()
         from src.services.price_training.service import scheduled_training
         scheduled_training.start(price_prediction_service.served_model_or_none)
-        from src.services.listing_enrichment.service import scheduled_enrichment
-        scheduled_enrichment.start()
-        from src.services.monitoring.dashboard_refresh import dashboard_refresher
-        dashboard_refresher.start()
+        # Event-driven background steps; each runs one startup pass to finish work left before a restart.
+        for step in background_steps():
+            step.start()
         await chat_agent_service.start()
         price_prediction_service.warm_up()
     return start_app
@@ -47,14 +57,10 @@ def create_stop_app_handler(app: FastAPI) -> Callable:  # noqa
     async def stop_app() -> None:
         from src.search.graph_repository import graph_repository
         from src.services.agent import chat_agent_service
-        from src.services.listing_submission.scheduled_geocoding import scheduled_geocoding
-        await scheduled_geocoding.stop()
         from src.services.price_training.service import scheduled_training
         await scheduled_training.stop()
-        from src.services.listing_enrichment.service import scheduled_enrichment
-        await scheduled_enrichment.stop()
-        from src.services.monitoring.dashboard_refresh import dashboard_refresher
-        await dashboard_refresher.stop()
+        for step in background_steps():
+            await step.stop()
         graph_repository.stop()
         await chat_agent_service.stop()
         await llm_model.stop()

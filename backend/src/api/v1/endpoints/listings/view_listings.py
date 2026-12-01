@@ -9,7 +9,7 @@ check or post; the form's choices are public.
 import json
 from typing import Any, List
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
 from fastapi.responses import JSONResponse
 from loguru import logger
 from minio.error import S3Error
@@ -17,9 +17,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
+from src.services.listing_enrichment.service import enrichment_step
+from src.services.listing_submission.embedding_step import embedding_step
+from src.services.listing_submission.geocoding_step import geocoding_step
 from src.services.monitoring.dashboard_refresh import dashboard_refresher
 from src.services.auth.dependencies import get_current_user
-from src.services.listing_enrichment.service import enrich_listing
 from src.services.listing_submission import storage
 from src.services.listing_submission.coercion import today_in_vietnam
 from src.services.listing_submission.places import location_directory
@@ -108,13 +110,12 @@ async def view_validate_listings(payload: ListingValidationRequest, user: dict =
 
 @router.post("", status_code=status.HTTP_201_CREATED, summary="Post one listing with its photos")
 async def view_post_listing(
-    background_tasks: BackgroundTasks,
     listing: str = Form(..., description="The listing as a JSON object"),
     photos: List[UploadFile] = File(..., description="Gallery-size photos (longest side 1280 px), in order"),
     thumbnails: List[UploadFile] = File(..., description="Thumbnails (longest side 480 px), in the same order"),
     user: dict = Depends(get_current_user),
 ):
-    """Check and store a listing; its search vector is computed afterwards in the background.
+    """Check and store a listing; the background steps then give it a vector, coordinates, amenities and a graph node.
 
     Returns:
         dict | JSONResponse: 201 with data {"id", "listing_id", "report"}; 400 when the listing or
@@ -152,9 +153,10 @@ async def view_post_listing(
     except (S3Error, SQLAlchemyError, OSError):
         logger.exception("Saving a posted listing failed")
         return error_response(503, "storage", "STORAGE_UNAVAILABLE", "Chưa lưu được tin. Vui lòng thử lại sau.")
-    background_tasks.add_task(storage.embed_listing, saved["id"])
-    # Amenities and the graph node now, when the listing came with coordinates; the scheduled job
-    # does it once the geocoding job has found them otherwise.
-    background_tasks.add_task(enrich_listing, saved["id"])
+    # The background steps take it from here: its vector, its coordinates when it came without them,
+    # its amenities and graph node, and the dashboard's numbers.
+    embedding_step.request()
+    geocoding_step.request()
+    enrichment_step.request()
     dashboard_refresher.request()
     return {"data": {**saved, "report": report.as_dict()}, "errors": [], "status": "success"}

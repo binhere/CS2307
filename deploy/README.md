@@ -1,6 +1,6 @@
 # Deployment images
 
-The live site (https://cs2307.reais.codes) runs four images built by GitHub Actions on pushes to
+The live site (https://cs2307.reais.codes) runs three images built by GitHub Actions on pushes to
 `main`. The deployment's own configuration lives outside this repository; this file is the contract
 it relies on.
 
@@ -9,7 +9,6 @@ it relies on.
 | `ghcr.io/binhere/cs2307-backend` | `backend/Dockerfile` | `main-build.yml` (`backend/**`, `frontend/**`) | automatically (newest tag) |
 | `ghcr.io/binhere/cs2307-frontend` | `frontend/Dockerfile` | `main-build.yml` (same run, same tag) | automatically (newest tag) |
 | `ghcr.io/binhere/cs2307-embedding` | `deploy/embedding/Dockerfile` | `embedding-build.yml` (`deploy/embedding/**`) | by hand: the deployment pins the tag |
-| `ghcr.io/binhere/cs2307-seed` | `deploy/seed/build_seed.sh` | `seed-build.yml` (dataset, photo manifest, committed vectors, `deploy/seed/**`, import code) | by hand: the deployment pins the tag |
 
 Every tag is `main-<commit date, UTC, YYYYMMDDHHMMSS>-<sha7>`, built for `linux/amd64` only (the
 server is x86_64). There is no `latest`. A push to `main` that touches `backend/` or `frontend/` is a
@@ -21,77 +20,23 @@ deploy: the workflow runs the backend tests and starts both images before pushin
 |---|---|---|---|---|
 | backend | 8000 | liveness `GET /health`, readiness `GET /ready` (PostgreSQL answers) | `/tmp` | run `alembic upgrade head` with the same image first (initContainer); logs on stderr |
 | frontend | 3000 | `GET /` | `/tmp`, `/app/.next/cache` | `BACKEND_URL` at runtime; no domain or key in the image |
-| embedding | 11434 | `GET /` | `/tmp` | embeds search queries only; model baked in; stays loaded |
-| seed (CronJob) | none | exit code | `/tmp` | runs after the migrations; replaces the catalog when its own differs, otherwise does nothing |
+| embedding | 11434 | `GET /` | `/tmp` | embeds search queries and posted listings; model baked in; stays loaded |
 
-All four run as user and group `10001` with a read-only root filesystem and no capabilities. The
+All three run as user and group `10001` with a read-only root filesystem and no capabilities. The
 backend starts without Neo4j (search falls back to PostgreSQL), without MinIO (leave
 `MINIO_END_POINT` empty; the frontend shows an illustration) and without the embedding service
 (keyword search only).
 
-## Catalog vectors are computed on a developer machine
+## Changing the embedding model
 
-Embedding the 3,857 listings takes about 1.5 hours on 8 CPU cores and several hours on the server or
-a CI runner, so neither does it. A developer with a powerful machine runs `deploy/seed/embed_catalog.sh`
-and commits its output; the server only embeds search queries (about 80 ms each).
-
-```bash
-# Ollama running natively (GPU), same version and model as deploy/embedding/Dockerfile:
-EMBEDDING_BASE_URL=http://host.docker.internal:11434/v1 deploy/seed/embed_catalog.sh
-# or, without a native Ollama, the server's own image on this machine's CPU:
-deploy/seed/embed_catalog.sh
-git add data/gold/listing_embeddings.csv.gz data/gold/listing_embeddings.json
-```
-
-- The script refuses an endpoint that does not serve the Ollama version and model digest of
-  `deploy/embedding/Dockerfile`. A GPU produces vectors that are not bit-identical to the server's CPU
-  but practically the same (measured: cosine similarity ≥ 0.9994 between GPU and CPU vectors of the
-  same listing; search scores differ by ≤ 0.003).
-- `data/gold/listing_embeddings.csv.gz` stores each listing's vector with the SHA-256 of the search
-  text it was made from. The seed build refuses vectors whose text has changed since, so any change to
-  the dataset or to `backend/src/search/text_builder.py` fails CI until someone re-runs the script.
-- Semantic search turns on only when every listing has a vector, which the seed guarantees.
-- The deployed embedding tag must stay on the model and Ollama version the vectors were made with. To
-  change either: edit `deploy/embedding/Dockerfile`, re-run `embed_catalog.sh`, commit, and deploy the
-  new embedding and seed tags together; the seed's next run replaces the vectors in the database.
-
-## The seed
-
-`build_seed.sh` selects the 3,857 current-crawl listings (the listings of `data/gold`) from
-`data/v3` (which also has the columns the backend imports), takes each listing's photos from
-`data/gold/images_manifest.csv`, imports them with the backend image, attaches the committed vectors,
-and exports the catalog tables to CSV. `seed.py` makes a deployment hold that catalog. It compares each
-store with the image by a content digest (the SHA-256 of the store's files) and does nothing when they
-match, so it can run on a schedule:
-
-- PostgreSQL: `properties` (vectors included) and `listing_amenity_distances`. The digest of
-  `catalog/*.csv` is kept in the table `catalog_imports`. When it differs, both tables are replaced in
-  one transaction; the backend reads the old catalog until the commit.
-- Neo4j: the statements of `backend/scripts/neo4j/import_search_graph.cypher`, with the CSV rows sent
-  over Bolt, so the Job needs no access to the Neo4j import directory. The digest of `graph/*.csv` and
-  the script is kept on the marker node `(:SeedImport {name: "catalog"})`. When it differs, every node
-  is deleted (the backend never writes to Neo4j) and the graph is imported again, which takes about a
-  minute of partial graph results; the marker is written last, so an interrupted run starts over.
-- A new embedding model changes only the vectors, so it replaces PostgreSQL and leaves the graph.
-- The exported rows leave out `created_at` and `updated_at` (they take the load time), so rebuilding
-  the same data gives the same digest and replaces nothing.
-- One run at a time: a PostgreSQL advisory lock is held for the whole run.
-- The catalog rows belong to the seed. Listings users post (`/dang-tin`) are rows of `properties` with
-  `source = 'user'` and ids from `user_listing_id_seq` (9 billion and up); the seed deletes and
-  exports only `source = 'catalog'` rows, so a catalog replacement keeps them. Seed images built
-  before migration `20261126_0007` delete every row: pin a newer seed before a catalog change.
-  No other table has a foreign key to the catalog tables; `interactions` and `recommendation_events`
-  keep a `listing_id` without one.
-
-Build and check it locally (Docker; a few minutes):
+The backend embeds each search query and, in the background, each listing users post. A query is
+compared only with listing vectors from the same model, so the deployed embedding tag must stay on the
+model and Ollama version the stored vectors were made with. To change either, edit
+`deploy/embedding/Dockerfile`, deploy the new embedding tag, then re-embed every stored listing with
+the backend image:
 
 ```bash
-docker build -t cs2307-backend:check backend
-docker build -t cs2307-embedding:check deploy/embedding
-BACKEND_IMAGE=cs2307-backend:check SEED_IMAGE=cs2307-seed:check deploy/seed/build_seed.sh
-BACKEND_IMAGE=cs2307-backend:check EMBEDDING_IMAGE=cs2307-embedding:check \
-  SEED_IMAGE=cs2307-seed:check deploy/seed/check_seed.sh
-python -m pytest deploy/seed/tests      # needs deploy/seed/requirements.txt
+python scripts/build_search_index.py --skip-catalog-import --skip-graph-metadata --force
 ```
 
 ## Listing photos
@@ -99,7 +44,4 @@ python -m pytest deploy/seed/tests      # needs deploy/seed/requirements.txt
 Listings, and so their photos, come only from users: the posting form and zip uploads. The browser
 shrinks every photo to a gallery copy (longest side 1,280 px) and a thumbnail (480 px), and the
 backend stores both in the photo store (an S3-compatible bucket; MinIO locally) under
-`images/user-listings/<listing id>/{gallery,thumbnails}/`. Nothing else uploads photos: the earlier
-catalog photo upload from Google Drive is gone. The seed still writes catalog image
-keys from `data/gold/images_manifest.csv`, but no photo is uploaded for them, so a reseeded catalog
-shows the illustration instead of its photos.
+`images/user-listings/<listing id>/{gallery,thumbnails}/`. Nothing else uploads photos.

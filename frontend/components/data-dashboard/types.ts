@@ -93,8 +93,6 @@ export interface MonitoringSnapshot {
   generated_at: string
   kpis: {
     listings: number
-    seed_version: string | null
-    loaded_at: string | null
     embedded: number
     graph_listings: number | null
     listings_with_photos: number

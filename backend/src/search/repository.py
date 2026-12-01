@@ -27,8 +27,9 @@ GRAPH_RELATIONSHIP_FEATURES = {
     "near_mall", "near_market", "near_park",
 }
 
-# search_text is deliberately absent: it only feeds ts_rank_cd inside SQL, and
-# returning it would ship ~1.6 KB of unused text per candidate to the API.
+# search_text and search_vector are deliberately absent: the stored vector (migration 0013, kept in
+# step with search_text by PostgreSQL) only feeds ts_rank_cd inside SQL, and returning the text would
+# ship ~1.6 KB of unused text per candidate to the API.
 SELECT_COLUMNS = """
     p.id, p.listing_id, p.listing_type, p.posted_date, p.expiry_date,
     p.property_type, p.city_province, p.district, p.images, p.folder, p.title,
@@ -171,7 +172,7 @@ class SearchRepository:
         query = f"""
             SELECT {SELECT_COLUMNS},
                    {semantic_sql} AS semantic_score,
-                   ts_rank_cd(to_tsvector('simple', COALESCE(p.search_text, '')),
+                   ts_rank_cd(p.search_vector,
                               plainto_tsquery('simple', :text_query)) AS text_score,
                    COALESCE((
                        SELECT json_agg(json_build_object(
@@ -214,7 +215,7 @@ class SearchRepository:
         query = f"""
             SELECT {SELECT_COLUMNS},
                    {semantic_sql} AS semantic_score,
-                   ts_rank_cd(to_tsvector('simple', COALESCE(p.search_text, '')),
+                   ts_rank_cd(p.search_vector,
                               plainto_tsquery('simple', :text_query)) AS text_score,
                    COALESCE((
                        SELECT json_agg(json_build_object(

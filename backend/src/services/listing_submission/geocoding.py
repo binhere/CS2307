@@ -1,7 +1,7 @@
 """Server-side geocoding of posted listings' streets.
 
 The form's map finds a point in the user's browser; listings saved without coordinates (most zip
-uploads) are looked up afterwards by scheduled_geocoding.py, which asks Nominatim
+uploads) are looked up afterwards by geocoding_step.py, which asks Nominatim
 (OpenStreetMap) through this class. The public Nominatim service allows at most one request per
 second, an identifying User-Agent and no heavy bulk use
 (operations.osmfoundation.org/policies/nominatim), so requests are serialised one second apart

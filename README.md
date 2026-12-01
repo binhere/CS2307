@@ -220,7 +220,7 @@ uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload
 
 `main` is deployed to https://cs2307.reais.codes: a push that changes `backend/` or
 `frontend/` builds, tests and publishes both images, and the deployment rolls them out.
-Images, runtime requirements, the seed and the photo archive are described in
+Images, runtime requirements, embedding model changes and listing photos are described in
 [deploy/README.md](deploy/README.md).
 
 ## Project Structure
@@ -246,12 +246,12 @@ CS2307/
 ├── data/
 │   ├── bronze/            Raw crawl output (JSONL), OSM POIs, ward list
 │   ├── silver/            Cleaned and enriched listings, nearest POIs, driving routes
-│   ├── gold/              SQL tables and Neo4j node/edge CSVs built by pipeline/; photo list and catalog vectors
+│   ├── gold/              SQL tables and Neo4j node/edge CSVs built by pipeline/; photo list
 │   └── v3/                Dataset the backend imports today (6,703 listings) and its build inputs
-├── deploy/                Embedding and seed images; the images' runtime contract
+├── deploy/                Embedding image; the images' runtime contract
 ├── .github/workflows/     Image builds on push to main
 ├── databases/             Local Neo4j, PostgreSQL and MinIO loaders for data/gold and images (PowerShell)
-├── price_prediction/      Price model training (writes the model the backend serves)
+├── price_prediction/      Offline price model experiments on data/v3 (the backend trains its own)
 ├── scripts/               build_real_estate_graph.sh: bulk-load data/v3/graph into Neo4j
 ├── docs/                  System overview, data schema, crawler guide, plans
 ├── docker-compose.yml     All services

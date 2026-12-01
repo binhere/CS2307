@@ -1,36 +1,34 @@
-"""Fill in the coordinates of posted listings that came without them, on a schedule.
+"""Fill in the coordinates of posted listings that came without them, in the background.
 
 A zip upload holds many listings, usually with a street but no coordinates. Looking each one up
 while posting would hold the upload a second per listing (the public Nominatim server allows one
-request per second), so the backend does it afterwards: every GEOCODING_INTERVAL_SECONDS it takes a
-batch of user-posted listings with neither coordinates nor a lookup outcome, asks the geocoder for
-their street (then their project), and stores the point when it lies in or near the listing's
-ward. The outcome goes to properties.geocoding_status, so an address that cannot be found is not
-asked again. A PostgreSQL advisory lock lets one backend process run a pass at a time, so several
-replicas still send at most one request per second together. Catalog rows are left alone: the
-seed replaces them, which would throw the lookups away.
+request per second), so the backend does it afterwards: posting a listing asks this step for a pass,
+and a pass takes a batch of user-posted listings with neither coordinates nor a lookup outcome, asks
+the geocoder for their street (then their project), and stores the point when it lies in or near the
+listing's ward. The outcome goes to properties.geocoding_status, so an address that cannot be found
+is not asked again. Found coordinates ask the enrichment step and the dashboard for a pass. When the
+geocoder does not answer, the step retries with a growing delay. The step's advisory lock lets one
+backend process look up at a time, so several replicas still send at most one request per second
+together. GEOCODING_ENABLED=false turns the step off (local runs that must not call Nominatim).
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
 from collections import Counter
-from contextlib import suppress
 from typing import Any, Dict, List, Optional, Protocol, Tuple
 
 import requests
 from loguru import logger
-from sqlalchemy import text
-from starlette.concurrency import run_in_threadpool
 
+from src.services.background_step import BackgroundStep, PassResult
+from src.services.listing_enrichment.service import enrichment_step
 from src.services.monitoring.dashboard_refresh import dashboard_refresher
 from src.services.listing_submission.geography import address_reference
 from src.services.listing_submission.geocoding import NominatimGeocoder
 from src.settings.config import config_value
 from src.settings.event import postgres_client
 
-DEFAULT_INTERVAL_SECONDS = 300.0
 BATCH_SIZE = 100
 # Any constant works as long as every backend process uses the same one.
 ADVISORY_LOCK_KEY = 2307_0008
@@ -140,88 +138,48 @@ def fill_missing_coordinates(geocoder: Geocoder, batch_size: int = BATCH_SIZE) -
     return dict(outcomes)
 
 
-def run_locked_pass(geocoder: Geocoder) -> Optional[Dict[str, int]]:
-    """Run one pass unless another backend process is running one.
-
-    Args:
-        geocoder: Answers address queries.
+def is_geocoding_enabled() -> bool:
+    """Whether the step may call the geocoder, from GEOCODING_ENABLED (default true).
 
     Returns:
-        dict | None: The pass's outcomes, or None when another process holds the lock.
+        bool: False for "false", "0", "no" or "off".
     """
-    with postgres_client.engine.connect() as pooled_connection:
-        # The lock belongs to the session, so no transaction is needed; autocommit keeps this
-        # connection from sitting "idle in transaction" while the pass waits on the geocoder. The pool
-        # restores the isolation level when the connection goes back.
-        connection = pooled_connection.execution_options(isolation_level="AUTOCOMMIT")
-        if not connection.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": ADVISORY_LOCK_KEY}).scalar():
-            return None
-        try:
-            outcomes = fill_missing_coordinates(geocoder)
-        finally:
-            connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": ADVISORY_LOCK_KEY})
-    if outcomes.get("found"):
-        # The data dashboard measures coordinates.
-        dashboard_refresher.request()
-    return outcomes
+    return str(config_value("GEOCODING_ENABLED", "true")).strip().lower() not in {"false", "0", "no", "off"}
 
 
-def configured_interval_seconds() -> float:
-    """Seconds between passes, from GEOCODING_INTERVAL_SECONDS.
-
-    Returns:
-        float: The interval; 0 or less turns the job off. An unreadable value gives the default.
-    """
-    value = config_value("GEOCODING_INTERVAL_SECONDS", "")
-    if value in (None, ""):
-        return DEFAULT_INTERVAL_SECONDS
-    try:
-        return float(value)
-    except ValueError:
-        logger.warning("GEOCODING_INTERVAL_SECONDS={!r} is not a number; using {} s", value, DEFAULT_INTERVAL_SECONDS)
-        return DEFAULT_INTERVAL_SECONDS
-
-
-async def fill_missing_coordinates_periodically(interval_seconds: float, geocoder: Geocoder) -> None:
-    """Wait an interval, run a pass, repeat until cancelled. A failed pass is logged and retried.
+def locate_pending(geocoder: Geocoder, batch_size: int = BATCH_SIZE) -> PassResult:
+    """Look up a batch of listings without coordinates (one pass of the step).
 
     Args:
-        interval_seconds: Wait before each pass, including the first (startup stays quick).
         geocoder: Answers address queries; kept across passes so its cache and pacing carry over.
+        batch_size: Most listings to look up in this pass.
+
+    Returns:
+        PassResult: done counts listings with an outcome; is_failed when the geocoder stopped
+        answering; details holds the outcome counts.
     """
-    while True:
-        await asyncio.sleep(interval_seconds)
-        try:
-            # The pass waits on the network and the database: keep it off the event loop.
-            outcomes = await run_in_threadpool(run_locked_pass, geocoder)
-            if outcomes:
-                logger.info("Looked up coordinates of posted listings: {}", outcomes)
-        except Exception:
-            logger.exception("Filling in coordinates of posted listings failed")
+    outcomes = fill_missing_coordinates(geocoder, batch_size)
+    if outcomes.get("found"):
+        # The new points give the listings amenities and graph places, and the dashboard measures them.
+        enrichment_step.request()
+        dashboard_refresher.request()
+    is_failed = bool(outcomes.get("unavailable"))
+    done = sum(count for outcome, count in outcomes.items() if outcome != "unavailable")
+    return PassResult(done=done, has_more=done == batch_size, is_failed=is_failed, details=outcomes)
 
 
-class ScheduledGeocoding:
-    """Starts and stops the background job with the application."""
+def build_geocoding_step(geocoder: Optional[Geocoder] = None) -> BackgroundStep:
+    """Create the step around one geocoder, so its cache and its one-request-per-second pacing last.
 
-    def __init__(self):
-        self._task: Optional[asyncio.Task] = None
+    Args:
+        geocoder: The geocoder to use; Nominatim when omitted.
 
-    def start(self) -> None:
-        """Start the job on the running event loop, unless it is off or already running."""
-        interval_seconds = configured_interval_seconds()
-        if interval_seconds <= 0 or self._task is not None:
-            return
-        self._task = asyncio.get_running_loop().create_task(
-            fill_missing_coordinates_periodically(interval_seconds, NominatimGeocoder()))
-
-    async def stop(self) -> None:
-        """Cancel the job and wait for it to end."""
-        if self._task is None:
-            return
-        self._task.cancel()
-        with suppress(asyncio.CancelledError):
-            await self._task
-        self._task = None
+    Returns:
+        BackgroundStep: The geocoding step.
+    """
+    shared_geocoder = geocoder or NominatimGeocoder()
+    return BackgroundStep("geocoding", ADVISORY_LOCK_KEY, lambda is_startup: locate_pending(shared_geocoder),
+                          is_enabled=is_geocoding_enabled)
 
 
-scheduled_geocoding = ScheduledGeocoding()
+geocoding_step = build_geocoding_step()

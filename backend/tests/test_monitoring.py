@@ -149,7 +149,6 @@ class SnapshotTests(unittest.TestCase):
     def test_snapshot_has_every_section_without_graph_or_image_store(self):
         rows = [listing(id=index, listing_id=index) for index in range(1, 6)]
         with patch.object(service.repository, "fetch_catalog_rows", return_value=rows), \
-                patch.object(service.repository, "fetch_catalog_import", return_value=None), \
                 patch.object(service.graph_repository, "count_listing_nodes", return_value=None), \
                 patch.object(service.minio_client, "count_objects", return_value=None), \
                 patch.object(service, "price_prediction_service", price_service_with_fixture()):

@@ -11,7 +11,7 @@ import io
 import json
 import random
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import call, patch
 
 import httpx
@@ -247,15 +247,26 @@ class ScheduleTests(unittest.TestCase):
             self.assertEqual(service.run_scheduled_if_due(lambda: "served"), "skipped")
         run.assert_called_once_with(1, "schedule", "served")
 
-    def test_a_zero_interval_turns_the_schedule_off(self):
+    def test_the_schedule_can_be_turned_off(self):
         async def start_and_stop():
             schedule = service.ScheduledTraining()
-            with patch.object(service, "config_value", return_value="0"):
+            with patch.object(service, "config_value", return_value="false"):
                 schedule.start(lambda: None)
             self.assertIsNone(schedule._task)
             await schedule.stop()
 
         asyncio.run(start_and_stop())
+
+    def test_the_schedule_sleeps_until_just_after_the_next_two_oclock_in_vietnam(self):
+        vietnam = service.VIETNAM
+        cases = [
+            (datetime(2026, 12, 1, 1, 0, tzinfo=vietnam), timedelta(hours=1)),        # before today's slot
+            (datetime(2026, 12, 1, 2, 0, tzinfo=vietnam), timedelta(days=1)),         # at the slot: the next one
+            (datetime(2026, 12, 1, 15, 30, tzinfo=vietnam), timedelta(hours=10, minutes=30)),
+        ]
+        for now, wait in cases:
+            self.assertAlmostEqual(service.seconds_until_next_slot(now),
+                                   wait.total_seconds() + service.SLOT_MARGIN_SECONDS, places=3, msg=str(now))
 
 
 class TrainerTests(unittest.TestCase):

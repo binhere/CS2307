@@ -96,15 +96,12 @@ def _numeric_summary(values: List[float]) -> Dict:
     return {"min": round(ordered[0], 2), "median": round(ordered[len(ordered) // 2], 2), "max": round(ordered[-1], 2)}
 
 
-def kpi_section(rows: List[Dict], catalog_import: Optional[Dict], report: Optional[Dict], train_ids: Set[int]) -> Dict:
-    """Headline numbers: catalog size, last load, coverage of vectors, graph and photos, model, overlap."""
+def kpi_section(rows: List[Dict], report: Optional[Dict], train_ids: Set[int]) -> Dict:
+    """Headline numbers: active listings, coverage of vectors, graph and photos, model, overlap."""
     in_training = sum(1 for row in rows if row["listing_id"] in train_ids)
-    loaded_at = catalog_import.get("loaded_at") if catalog_import else None
     overall = report["segments"][0] if report else None
     return {
         "listings": len(rows),
-        "seed_version": catalog_import.get("seed_version") if catalog_import else None,
-        "loaded_at": loaded_at.isoformat() if hasattr(loaded_at, "isoformat") else loaded_at,
         "embedded": sum(1 for row in rows if row["has_embedding"]),
         "graph_listings": graph_repository.count_listing_nodes(),
         "listings_with_photos": sum(1 for row in rows if row["image_count"] > 0),
@@ -309,12 +306,11 @@ def build_snapshot(today: Optional[date] = None) -> Dict:
         sqlalchemy.exc.SQLAlchemyError: the database is unavailable.
     """
     rows = repository.fetch_catalog_rows()
-    catalog_import = repository.fetch_catalog_import()
     report = load_training_report()
     train_ids = set(report["train_listing_ids"]) if report else set()
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "kpis": kpi_section(rows, catalog_import, report, train_ids),
+        "kpis": kpi_section(rows, report, train_ids),
         "quality": quality_section(rows, today or date.today()),
         "distributions": distribution_section(rows),
         "drift": drift_section(rows, report) if report else None,

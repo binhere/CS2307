@@ -1,31 +1,28 @@
 """Enrich posted listings: nearest amenities into PostgreSQL, the listing into the Neo4j graph.
 
-enrich_listing runs in the background right after a listing is saved; the scheduled job runs
-every ENRICHMENT_INTERVAL_SECONDS for listings whose coordinates changed since their last
-enrichment (most often: the geocoding job found them) or whose graph write failed. A listing
-without coordinates still gets its graph node with its ward, former district and street, and no
-amenities. A PostgreSQL advisory lock keeps the scheduled job to one backend process at a time.
+enrichment_step is a BackgroundStep: posting a listing and the geocoding step finding coordinates ask
+it for a pass, and a pass enriches listings never enriched or whose coordinates changed since their
+last enrichment. A listing without coordinates still gets its graph node with its ward, former
+district and street, and no amenities. When Neo4j is enabled but does not answer, the step retries
+with a growing delay; the step's advisory lock keeps it to one backend process at a time.
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
-from contextlib import suppress
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 from loguru import logger
 from sqlalchemy import text
-from starlette.concurrency import run_in_threadpool
 
 from src.search.graph_repository import graph_repository
+from src.services.background_step import BackgroundStep, PassResult
+from src.services.monitoring.dashboard_refresh import dashboard_refresher
 from src.services.listing_enrichment.amenities import NearbyAmenity, amenity_reference
 from src.services.listing_enrichment.graph import SCHEMA_STATEMENTS, listing_statements
 from src.services.price_training.preparation import parse_coordinates
-from src.settings.config import config_value
 from src.settings.event import postgres_client
 
-DEFAULT_INTERVAL_SECONDS = 60.0
 BATCH_SIZE = 50
 # Any constant works as long as every backend process uses the same one.
 ADVISORY_LOCK_KEY = 2307_0010
@@ -118,23 +115,6 @@ def enrich_row(row: Dict[str, Any]) -> bool:
     return True
 
 
-def enrich_listing(property_id: int) -> bool:
-    """Enrich one listing just saved (a background task of the posting route); failures are logged.
-
-    Args:
-        property_id: properties.id of the listing.
-
-    Returns:
-        bool: Whether it was enriched now; if not, the scheduled job does it.
-    """
-    try:
-        rows = postgres_client.fetch_mappings(SELECT_ONE, id=property_id)
-        return bool(rows) and enrich_row(dict(rows[0]))
-    except Exception:  # noqa: BLE001 - the scheduled job retries; posting must not fail because of this
-        logger.exception("Enriching listing {} failed", property_id)
-        return False
-
-
 def enrich_due_listings(batch_size: int = BATCH_SIZE) -> Dict[str, int]:
     """Run one pass: enrich listings never enriched or whose coordinates changed since.
 
@@ -156,72 +136,25 @@ def enrich_due_listings(batch_size: int = BATCH_SIZE) -> Dict[str, int]:
     return counts
 
 
-def run_locked_pass() -> Optional[Dict[str, int]]:
-    """Run one pass unless another backend process is running one.
-
-    Returns:
-        dict | None: The pass's counts, or None when another process holds the lock.
-    """
-    with postgres_client.engine.connect() as pooled_connection:
-        # Session lock, autocommit: no transaction stays open while the pass works.
-        connection = pooled_connection.execution_options(isolation_level="AUTOCOMMIT")
-        if not connection.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": ADVISORY_LOCK_KEY}).scalar():
-            return None
-        try:
-            return enrich_due_listings()
-        finally:
-            connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": ADVISORY_LOCK_KEY})
-
-
-def configured_interval_seconds() -> float:
-    """Seconds between passes, from ENRICHMENT_INTERVAL_SECONDS; 0 or less turns the job off."""
-    value = config_value("ENRICHMENT_INTERVAL_SECONDS", "")
-    if value in (None, ""):
-        return DEFAULT_INTERVAL_SECONDS
-    try:
-        return float(value)
-    except ValueError:
-        logger.warning("ENRICHMENT_INTERVAL_SECONDS={!r} is not a number; using {} s", value, DEFAULT_INTERVAL_SECONDS)
-        return DEFAULT_INTERVAL_SECONDS
-
-
-async def enrich_periodically(interval_seconds: float) -> None:
-    """Wait an interval, run a pass, repeat until cancelled; a failed pass is logged and retried.
+def enrich_pending(is_startup: bool, batch_size: int = BATCH_SIZE) -> PassResult:
+    """Enrich a batch of due listings (one pass of the step).
 
     Args:
-        interval_seconds: Wait before each pass, including the first.
+        is_startup: Unused: the startup pass does the same work.
+        batch_size: Most listings per pass.
+
+    Returns:
+        PassResult: done counts enriched listings; is_failed when Neo4j did not answer.
     """
-    while True:
-        await asyncio.sleep(interval_seconds)
-        try:
-            counts = await run_in_threadpool(run_locked_pass)
-            if counts and any(counts.values()):
-                logger.info("Enriched posted listings: {}", counts)
-        except Exception:
-            logger.exception("Enriching posted listings failed")
+    counts = enrich_due_listings(batch_size)
+    if counts["enriched"]:
+        # The dashboard counts listings in the graph.
+        dashboard_refresher.request()
+    handled = counts["enriched"] + counts["failed"]
+    # A listing that failed stays due and comes first again: only progress justifies another pass at once.
+    return PassResult(done=counts["enriched"], has_more=handled == batch_size and counts["enriched"] > 0,
+                      is_failed=counts["postponed"] > 0,
+                      details={key: value for key, value in counts.items() if value and key != "enriched"})
 
 
-class ScheduledEnrichment:
-    """Starts and stops the enrichment job with the application."""
-
-    def __init__(self):
-        self._task: Optional[asyncio.Task] = None
-
-    def start(self) -> None:
-        """Start the job on the running event loop, unless it is off or already running."""
-        interval_seconds = configured_interval_seconds()
-        if interval_seconds <= 0 or self._task is not None:
-            return
-        self._task = asyncio.get_running_loop().create_task(enrich_periodically(interval_seconds))
-
-    async def stop(self) -> None:
-        """Cancel the job and wait for it to end."""
-        if self._task is None:
-            return
-        self._task.cancel()
-        with suppress(asyncio.CancelledError):
-            await self._task
-        self._task = None
-
-
-scheduled_enrichment = ScheduledEnrichment()
+enrichment_step = BackgroundStep("enrichment", ADVISORY_LOCK_KEY, enrich_pending)

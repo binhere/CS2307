@@ -4,8 +4,8 @@ The browser shrinks every photo to two sizes before sending (gallery: longest si
 thumbnail: 480 px, shown on result cards), so the server only checks that each file is a real
 image within those limits; it never trusts the browser for that. Photos go under
 images/user-listings/<listing id>/ so the existing image route serves them unchanged. The row
-is written with source "user", which the catalog seed never deletes, and its search vector is
-computed afterwards in the background (embed_listing).
+is written with source "user"; its search vector is computed afterwards in the background
+(embedding_step.py).
 """
 
 from __future__ import annotations
@@ -19,8 +19,6 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from loguru import logger
 from PIL import Image, UnidentifiedImageError
 
-from src.services.monitoring.dashboard_refresh import dashboard_refresher
-from src.search.embedding import embedding_model
 from src.search.text_builder import build_listing_search_text
 from src.services.listing_submission import vocabulary
 from src.services.listing_submission.coercion import Category
@@ -249,38 +247,6 @@ def save_listing(listing: Dict[str, Any], photos: List[Tuple[CheckedPhoto, Check
         minio_client.remove_images(uploaded)
         raise
     return {"id": listing_id, "listing_id": listing_id}
-
-
-def embed_listing(listing_id: int) -> bool:
-    """Compute and store a posted listing's search vector (run in the background after saving).
-
-    The listing is already searchable by text and filters; the vector adds it to semantic search.
-    Failures are logged, not raised: the embedding service is optional.
-
-    Args:
-        listing_id: The row's id.
-
-    Returns:
-        bool: Whether a vector was stored.
-    """
-    try:
-        rows = postgres_client.fetch_mappings("SELECT search_text FROM properties WHERE id = :id", id=listing_id)
-        if not rows or not rows[0]["search_text"]:
-            return False
-        vectors = embedding_model.encode([rows[0]["search_text"]], kind="passage")
-        if vectors is None:
-            logger.warning("No embedding for posted listing {}: the embedding service is unavailable", listing_id)
-            return False
-        vector = "[" + ",".join(f"{float(value):.8f}" for value in vectors[0]) + "]"
-        postgres_client.execute_write(
-            "UPDATE properties SET embedding = CAST(:embedding AS vector), embedding_model = :model WHERE id = :id",
-            embedding=vector, model=embedding_model.model_name, id=listing_id)
-        # The dashboard counts listings with a vector.
-        dashboard_refresher.request()
-        return True
-    except Exception:
-        logger.exception("Embedding posted listing {} failed", listing_id)
-        return False
 
 
 def category_options(categories: Sequence[Category]) -> List[Dict[str, str]]:
