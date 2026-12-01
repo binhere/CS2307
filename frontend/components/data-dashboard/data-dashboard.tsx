@@ -226,7 +226,10 @@ function QualitySection({ snapshot }: { snapshot: MonitoringSnapshot }) {
           columns: ["Tin", "Loại", "Giá (tỷ)", "Diện tích (m²)", "Đơn giá (triệu/m²)", "z"],
           numericColumns: [2, 3, 4, 5],
           rows: suspicious.listings.slice(0, isEverySuspiciousShown ? undefined : SUSPICIOUS_PREVIEW).map((item) => [
-            <Link key={item.id} href={`/chi-tiet/${item.id}`} className="line-clamp-1 max-w-[22rem] py-1 text-primary hover:underline">
+            // `truncate` keeps the title on one line. With line-clamp the padding sat inside the clipped box
+            // and showed the top of the hidden second line; `title` shows the whole title on hover.
+            <Link key={item.id} href={`/chi-tiet/${item.id}`} title={item.title || undefined}
+              className="block max-w-[22rem] truncate py-1 text-primary hover:underline">
               {item.title || `Tin ${item.listing_id}`}
             </Link>,
             item.property_type ?? "—", formatNumber(item.price, 3), formatNumber(item.area, 1),
