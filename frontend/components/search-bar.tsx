@@ -27,7 +27,7 @@ export function SearchBar({ query = "", onSearch }: SearchBarProps) {
     <form
       onSubmit={handleSubmit}
       role="search"
-      className="flex items-center gap-2 rounded-xl bg-card p-2 shadow-lg ring-1 ring-black/5 focus-within:ring-2 focus-within:ring-ring"
+      className="flex items-center gap-2 rounded-xl bg-card p-2 shadow-lg ring-1 ring-border focus-within:ring-2 focus-within:ring-ring"
     >
       <div className="relative flex flex-1 items-center">
         <Search className="pointer-events-none absolute left-3 h-5 w-5 text-muted-foreground" />

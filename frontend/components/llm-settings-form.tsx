@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
+import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { ExternalLink, Eye, EyeOff, Loader2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -18,6 +19,7 @@ import {
   useLlmSettings,
   type LlmSettings,
 } from "@/lib/llm-settings"
+import { DEFAULT_MODEL_CHOICE, OTHER_MODEL_CHOICE, defaultModelLabel, modelChoiceFor } from "@/lib/llm-models"
 import { cn } from "@/lib/utils"
 
 /** One provider as listed by GET /api/llm/providers. */
@@ -40,6 +42,18 @@ interface KeyCheckResult {
   model?: string
   supports_tools?: boolean
 }
+
+/** `data` of a successful POST /api/llm/models. */
+interface ModelList {
+  provider?: string
+  models?: string[]
+}
+
+/** Where the model list stands: no key yet, being fetched, shown, or failed. */
+type ModelListStatus = "idle" | "loading" | "ready" | "error"
+
+/** Wait after the last keystroke in the key or base URL before asking the provider for its models. */
+const MODEL_LIST_DELAY_MS = 600
 
 /** Result line under the form, describing what the last check, save or clear did. */
 interface FormNotice {
@@ -125,7 +139,7 @@ function toLlmSettings(form: LlmSettings, isCustomProvider: boolean): LlmSetting
  * @returns a Vietnamese message describing the first problem, or null when valid.
  */
 function validateLlmSettings(settings: LlmSettings, isCustomProvider: boolean): string | null {
-  if (!settings.provider || !settings.apiKey) return "Hãy chọn nhà cung cấp và nhập API key."
+  if (!settings.provider || !settings.apiKey) return "Vui lòng chọn nhà cung cấp và nhập API key."
   if (!HEADER_SAFE_PATTERN.test(settings.apiKey)) return "API key có ký tự không hợp lệ."
   if (!HEADER_SAFE_PATTERN.test(settings.model)) return "Tên model có ký tự không hợp lệ."
   if (isCustomProvider && (!isHttpUrl(settings.baseUrl) || !HEADER_SAFE_PATTERN.test(settings.baseUrl))) {
@@ -137,7 +151,9 @@ function validateLlmSettings(settings: LlmSettings, isCustomProvider: boolean): 
 /**
  * Form on the "Cài đặt AI" page: choose a provider, enter an API key, optionally a model and
  * (for the custom provider) a base URL, test the key against the backend, and save it in
- * this browser. After saving it follows a same-origin `?next=` path when one is given.
+ * this browser. Once a key is entered, the model field lists the chat models the provider
+ * offers that key (live, so new and retired models need no code change), with a free-text
+ * entry for any other name. After saving it follows a same-origin `?next=` path when one is given.
  * @returns the settings form element.
  */
 export function LlmSettingsForm() {
@@ -152,13 +168,23 @@ export function LlmSettingsForm() {
   const [isKeyVisible, setIsKeyVisible] = useState(false)
   const [isChecking, setIsChecking] = useState(false)
   const [notice, setNotice] = useState<FormNotice | null>(null)
+  // True after a save that stayed on this page, so the notice can link to the advisor.
+  const [hasSavedWithoutNext, setHasSavedWithoutNext] = useState(false)
   // Id of the latest key check; an edit or a newer check bumps it so a late result is ignored.
   const checkRequestRef = useRef(0)
   const checkControllerRef = useRef<AbortController | null>(null)
+  const [modelOptions, setModelOptions] = useState<string[]>([])
+  const [modelListStatus, setModelListStatus] = useState<ModelListStatus>("idle")
+  const [modelListError, setModelListError] = useState<string | null>(null)
+  // True while the buyer types a model the list does not show.
+  const [isTypingOtherModel, setIsTypingOtherModel] = useState(false)
 
   const isCustomProvider = form.provider === CUSTOM_PROVIDER_ID && isCustomBaseUrlAllowed
   const selectedProvider = providers.find((provider) => provider.id === form.provider)
   const keyUrl = isHttpUrl(selectedProvider?.key_url) ? selectedProvider?.key_url : null
+  const modelChoice = isTypingOtherModel ? OTHER_MODEL_CHOICE : modelChoiceFor(form.model, modelOptions)
+  // Model ids read best in the monospace font; the Vietnamese entries do not.
+  const isModelId = (choice: string) => choice !== DEFAULT_MODEL_CHOICE && choice !== OTHER_MODEL_CHOICE
 
   // Start from what is saved; Web Storage is only readable after mount.
   useEffect(() => {
@@ -207,6 +233,47 @@ export function LlmSettingsForm() {
     return () => controller.abort()
   }, [providersRetryCount])
 
+  // List the provider's chat models for the key being entered; any change to the provider, key or
+  // base URL starts over, and a pause in typing avoids a request per keystroke.
+  useEffect(() => {
+    const settings = toLlmSettings({ ...form, model: "" }, isCustomProvider)
+    const isListable = Boolean(settings.provider && settings.apiKey) && HEADER_SAFE_PATTERN.test(settings.apiKey)
+      && (!isCustomProvider || (isHttpUrl(settings.baseUrl) && HEADER_SAFE_PATTERN.test(settings.baseUrl)))
+    setModelOptions([])
+    setModelListError(null)
+    if (!isListable) {
+      setModelListStatus("idle")
+      return
+    }
+    setModelListStatus("loading")
+    const controller = new AbortController()
+    const timer = setTimeout(() => {
+      fetchJson<ApiEnvelope<ModelList>>("/api/llm/models", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...llmHeaders(settings) },
+        body: "{}",
+        signal: controller.signal,
+      })
+        .then((payload) => {
+          const models = payload?.data?.models ?? []
+          setModelOptions(models)
+          setModelListStatus(models.length > 0 ? "ready" : "error")
+          if (models.length === 0) setModelListError("Nhà cung cấp không trả về model nào cho key này.")
+        })
+        .catch((error: unknown) => {
+          if (isAbortError(error)) return
+          const backendDetail = error instanceof HttpError ? readEnvelopeDetail(error.payload) : null
+          setModelListError(backendDetail ?? "Không tải được danh sách model.")
+          setModelListStatus("error")
+        })
+    }, MODEL_LIST_DELAY_MS)
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+    }
+    // The form's model is left out on purpose: picking a model must not list the models again.
+  }, [form.provider, form.apiKey, form.baseUrl, isCustomProvider])
+
   // A check still running when the page is left has nobody to report to.
   useEffect(() => () => checkControllerRef.current?.abort(), [])
 
@@ -216,6 +283,7 @@ export function LlmSettingsForm() {
     checkControllerRef.current?.abort()
     setIsChecking(false)
     setNotice(null)
+    setHasSavedWithoutNext(false)
   }
 
   const updateCredentials = (changes: Partial<LlmSettings>) => {
@@ -274,7 +342,8 @@ export function LlmSettingsForm() {
       return
     }
     setForm(settings)
-    setNotice({ tone: "success", text: "Đã lưu." })
+    setNotice({ tone: "success", text: "Đã lưu. Tư vấn AI đã sẵn sàng." })
+    setHasSavedWithoutNext(true)
   }
 
   const handleClear = () => {
@@ -289,7 +358,7 @@ export function LlmSettingsForm() {
       <div className="space-y-1.5">
         <Label htmlFor="llm-provider">Nhà cung cấp</Label>
         {providersError ? (
-          <div className="flex items-center justify-between gap-3 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+          <div className="flex items-center justify-between gap-3 rounded-md border border-destructive/30 bg-destructive-soft px-3 py-2 text-sm text-destructive">
             <span>{providersError}</span>
             <Button type="button" variant="outline" size="sm" onClick={() => setProvidersRetryCount((count) => count + 1)}>
               Thử lại
@@ -297,8 +366,14 @@ export function LlmSettingsForm() {
           </div>
         ) : (
           <Select
+            // Remounted once the providers arrive: Radix keeps showing the placeholder when the value
+            // and its items appear in the same render, although the first provider is selected.
+            key={providers.length}
             value={form.provider}
-            onValueChange={(value) => updateCredentials({ provider: value, model: "" })}
+            onValueChange={(value) => {
+              setIsTypingOtherModel(false)
+              updateCredentials({ provider: value, model: "" })
+            }}
             disabled={isProvidersLoading}
           >
             <SelectTrigger id="llm-provider" className="w-full bg-background data-[size=default]:h-11">
@@ -347,10 +422,9 @@ export function LlmSettingsForm() {
           />
           <button
             type="button"
-            aria-label="Hiện API key"
-            aria-pressed={isKeyVisible}
+            aria-label={isKeyVisible ? "Ẩn API key" : "Hiện API key"}
             onClick={() => setIsKeyVisible((isVisible) => !isVisible)}
-            className="absolute right-1 top-1/2 -translate-y-1/2 rounded-md p-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+            className="absolute right-1 top-1/2 -translate-y-1/2 rounded-md p-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring"
           >
             {isKeyVisible ? <EyeOff className="h-4 w-4" aria-hidden /> : <Eye className="h-4 w-4" aria-hidden />}
           </button>
@@ -361,17 +435,70 @@ export function LlmSettingsForm() {
         <Label htmlFor="llm-model">
           Model <span className="font-normal text-muted-foreground">(tùy chọn)</span>
         </Label>
-        <Input
-          id="llm-model"
-          name="llm-model"
-          autoComplete="off"
-          autoCapitalize="none"
-          spellCheck={false}
-          placeholder={selectedProvider?.default_model || "Mặc định của nhà cung cấp"}
-          value={form.model}
-          onChange={(event) => updateCredentials({ model: event.target.value })}
-          className="h-11 font-mono"
-        />
+        {modelListStatus === "ready" ? (
+          <>
+            <Select
+              value={modelChoice}
+              onValueChange={(value) => {
+                if (value === OTHER_MODEL_CHOICE) {
+                  setIsTypingOtherModel(true)
+                  return
+                }
+                setIsTypingOtherModel(false)
+                updateCredentials({ model: value === DEFAULT_MODEL_CHOICE ? "" : value })
+              }}
+            >
+              <SelectTrigger
+                id="llm-model"
+                className={cn("w-full bg-background data-[size=default]:h-11", isModelId(modelChoice) && "font-mono")}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent className="max-h-80">
+                <SelectItem value={DEFAULT_MODEL_CHOICE}>{defaultModelLabel(selectedProvider?.default_model, modelOptions)}</SelectItem>
+                {modelOptions.map((modelId) => (
+                  <SelectItem key={modelId} value={modelId} className="font-mono">
+                    {modelId}
+                  </SelectItem>
+                ))}
+                <SelectItem value={OTHER_MODEL_CHOICE}>Nhập tên model khác…</SelectItem>
+              </SelectContent>
+            </Select>
+            {modelChoice === OTHER_MODEL_CHOICE && (
+              <Input
+                aria-label="Tên model"
+                name="llm-model"
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                placeholder="Tên model"
+                value={form.model}
+                onChange={(event) => updateCredentials({ model: event.target.value })}
+                className="h-11 font-mono"
+              />
+            )}
+          </>
+        ) : (
+          <Input
+            id="llm-model"
+            name="llm-model"
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            aria-describedby="llm-model-hint"
+            placeholder={selectedProvider?.default_model || "Mặc định của nhà cung cấp"}
+            value={form.model}
+            onChange={(event) => updateCredentials({ model: event.target.value })}
+            className="h-11 font-mono"
+          />
+        )}
+        {modelListStatus !== "ready" && (
+          <p id="llm-model-hint" className={cn("text-xs", modelListStatus === "error" ? "text-destructive" : "text-muted-foreground")}>
+            {modelListStatus === "loading" && "Đang tải danh sách model…"}
+            {modelListStatus === "idle" && "Nhập API key để xem các model dùng được."}
+            {modelListStatus === "error" && modelListError}
+          </p>
+        )}
       </div>
 
       {isCustomProvider && (
@@ -393,7 +520,7 @@ export function LlmSettingsForm() {
         </div>
       )}
 
-      <div className="flex items-start gap-2.5">
+      <div className="flex min-h-6 items-start gap-2.5">
         <Checkbox
           id="llm-remember"
           checked={form.remember}
@@ -401,7 +528,7 @@ export function LlmSettingsForm() {
           className="mt-0.5"
         />
         <div>
-          <Label htmlFor="llm-remember">Nhớ trên thiết bị này</Label>
+          <Label htmlFor="llm-remember" className="min-h-6 cursor-pointer items-center">Nhớ trên thiết bị này</Label>
           <p className="mt-1 text-xs text-muted-foreground">
             Nếu không chọn, key sẽ bị xóa khi bạn đóng tab. Dù chọn hay không, key tự xóa sau 24 giờ.
           </p>
@@ -417,12 +544,20 @@ export function LlmSettingsForm() {
         aria-live="polite"
         className={cn(
           "min-h-5 text-sm",
-          notice?.tone === "success" && "text-emerald-600 dark:text-emerald-400",
+          notice?.tone === "success" && "text-success",
           notice?.tone === "error" && "text-destructive",
           notice?.tone === "info" && "text-muted-foreground",
         )}
       >
         {notice?.text}
+        {notice?.tone === "success" && hasSavedWithoutNext && (
+          <>
+            {" "}
+            <Link href="/tim-kiem-chuyen-sau" className="font-medium underline underline-offset-2 hover:no-underline">
+              Mở Tư vấn AI
+            </Link>
+          </>
+        )}
       </p>
 
       <div className="flex flex-wrap gap-2">

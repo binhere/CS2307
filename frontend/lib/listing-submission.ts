@@ -149,6 +149,26 @@ export function withLocation(metadataText: string, location: PickedLocation | nu
 }
 
 /**
+ * Set or remove one optional field in the JSON text, keeping everything else the user typed. Lets the
+ * form's labelled inputs write into the same text the JSON box shows.
+ * @param metadataText - the JSON box's content (a JSON object or empty).
+ * @param key - the metadata key, e.g. "bedroom_count".
+ * @param value - the new value; empty text, null or undefined removes the key.
+ * @returns the new content, pretty-printed ("" when nothing is left), or null when the text is not a JSON object.
+ */
+export function withMetadataValue(metadataText: string, key: string, value: unknown): string | null {
+  const parsed = parseMetadataText(metadataText)
+  if ("error" in parsed) return null
+  const metadata = { ...parsed.metadata }
+  if (value === null || value === undefined || value === "") {
+    delete metadata[key]
+  } else {
+    metadata[key] = value
+  }
+  return Object.keys(metadata).length ? JSON.stringify(metadata, null, 2) : ""
+}
+
+/**
  * The coordinates in the optional JSON, to show the pin where the listing already is.
  * @param metadataText - the textarea's content.
  * @returns latitude and longitude when both are numbers, else null.

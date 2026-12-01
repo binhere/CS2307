@@ -60,7 +60,7 @@ export function LocationSection({ address, locationLink, latitudeLongitude }: Lo
           href={externalMapUrl}
           target="_blank"
           rel="noopener noreferrer"
-          className="flex items-center gap-1 text-sm font-medium text-primary hover:underline"
+          className="inline-flex min-h-6 items-center gap-1 text-sm font-medium text-primary hover:underline"
         >
           Mở Google Maps
           <ExternalLink className="h-3.5 w-3.5" />
@@ -71,7 +71,8 @@ export function LocationSection({ address, locationLink, latitudeLongitude }: Lo
         <MapPin className="mt-0.5 h-4 w-4 flex-shrink-0 text-primary" />
         {address}
       </p>
-      <div className="relative aspect-[16/9] w-full overflow-hidden rounded-lg border border-border bg-muted">
+      <div className="relative aspect-[4/3] w-full overflow-hidden rounded-lg border border-border bg-muted sm:aspect-[2/1]">
+        <p className="absolute inset-0 flex items-center justify-center text-sm text-muted-foreground">Đang tải bản đồ…</p>
         <iframe
           src={mapSrc}
           width="100%"
@@ -81,7 +82,7 @@ export function LocationSection({ address, locationLink, latitudeLongitude }: Lo
           loading="lazy"
           referrerPolicy="strict-origin-when-cross-origin"
           title={`Bản đồ vị trí: ${address}`}
-          className="h-full w-full"
+          className="relative h-full w-full"
         />
       </div>
     </DetailSection>

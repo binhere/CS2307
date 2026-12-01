@@ -1,7 +1,7 @@
 "use client"
 
 // The listing form: one listing at a time. Required fields have their own inputs, optional fields
-// are typed as one JSON object; photos are shrunk in the browser to a gallery size and a card
+// are typed in labelled inputs that write into one JSON text; photos are shrunk in the browser to a gallery size and a card
 // thumbnail before upload; the location is picked on an OpenStreetMap map, which also fills the
 // ward and former district from the official boundaries. The server converts,
 // checks and stores everything: the form asks it to check whenever the user leaves a field, and
@@ -24,11 +24,14 @@ import {
   feedbackByArea,
   formerDistrictOptions,
   scopedFormerDistrict,
+  parseMetadataText,
   todayInVietnam,
   wardOptions,
   withLocation,
+  withMetadataValue,
   type AreaFeedback,
   type FormArea,
+  type ListingOption,
   type ListingReference,
   type ListingReport,
   type PickedLocation,
@@ -40,7 +43,7 @@ import { LocationPicker } from "./location-picker"
 
 const FIELD_CLASS =
   "w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-xs outline-none " +
-  "focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:text-sm " +
+  "focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring md:text-sm " +
   "aria-invalid:border-destructive aria-invalid:ring-destructive/20"
 const DEFAULT_PHOTO_LIMIT = 20
 // Leaving a field triggers a check; a short delay merges a blur that immediately moves into the next field.
@@ -78,7 +81,11 @@ export function ListingForm() {
     return (
       <div className="rounded-xl border border-border bg-card p-6 text-sm">
         <p className="text-foreground">Vui lòng đăng nhập để đăng tin.</p>
-        <Button asChild className="mt-4"><Link href="/dang-nhap?next=/dang-tin">Đăng nhập</Link></Button>
+        <p className="mt-1 text-muted-foreground">Cần tài khoản để quản lý các tin bạn đã đăng.</p>
+        <div className="mt-4 flex flex-wrap gap-3">
+          <Button asChild><Link href="/dang-nhap?next=/dang-tin">Đăng nhập</Link></Button>
+          <Button asChild variant="outline"><Link href="/dang-ky?next=/dang-tin">Đăng ký</Link></Button>
+        </div>
       </div>
     )
   }
@@ -144,7 +151,7 @@ function FieldFeedback({ feedback }: { feedback: AreaFeedback }) {
       ))}
       {feedback.warnings.map((problem, index) => (
         <li key={`warning-${index}`} className="flex gap-1.5 text-foreground">
-          <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0 text-amber-500" aria-hidden />
+          <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0 text-warning" aria-hidden />
           <span>{problem.message}{problem.suggestion && <span className="block text-muted-foreground">{problem.suggestion}</span>}</span>
         </li>
       ))}
@@ -166,16 +173,49 @@ function FieldFeedback({ feedback }: { feedback: AreaFeedback }) {
 }
 
 /**
+ * The form's fields before the user typed anything.
+ * @returns empty required fields, with today's date as the posted date.
+ */
+function emptyFields(): RequiredFields {
+  return {
+    title: "", description: "", property_type: "", price_billion_vnd: "", area_m2: "",
+    ward: "", former_district: "", posted_date: todayInVietnam(),
+  }
+}
+
+/**
+ * How to scroll to something the user must see: no animation when they asked for reduced motion.
+ * @returns the `behavior` option for scrollIntoView.
+ */
+function scrollBehavior(): ScrollBehavior {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"
+}
+
+/**
+ * The text of an optional field's value in the JSON, for an input to show.
+ * @param metadata - the parsed optional fields.
+ * @param key - the metadata key.
+ * @returns the value as text when it is a string or number, else "".
+ */
+function formatMetadataValue(metadata: Record<string, unknown>, key: string): string {
+  const value = metadata[key]
+  return typeof value === "string" || typeof value === "number" ? String(value) : ""
+}
+
+/**
  * The form itself, for a signed-in user.
  * @returns the form element.
  */
 function ListingFormBody() {
   const [reference, setReference] = useState<ListingReference | null>(null)
-  const [fields, setFields] = useState<RequiredFields>({
-    title: "", description: "", property_type: "", price_billion_vnd: "", area_m2: "",
-    ward: "", former_district: "", posted_date: todayInVietnam(),
-  })
+  const [fields, setFields] = useState<RequiredFields>(emptyFields)
   const [metadataText, setMetadataText] = useState("")
+  const [photoError, setPhotoError] = useState<string | null>(null)
+  const [isJsonOpen, setIsJsonOpen] = useState(false)
+  // Each request moves focus to the first invalid field once the new feedback is on screen.
+  const [focusRequest, setFocusRequest] = useState<{ target: "invalid" | "start"; token: number } | null>(null)
+  const formRef = useRef<HTMLFormElement>(null)
+  const postedRef = useRef<HTMLDivElement>(null)
   const [photos, setPhotos] = useState<PickedPhoto[]>([])
   const [report, setReport] = useState<ListingReport | null>(null)
   const [posted, setPosted] = useState<Posted | null>(null)
@@ -200,6 +240,80 @@ function ListingFormBody() {
   const photoLimit = reference?.limits.photos ?? DEFAULT_PHOTO_LIMIT
   const feedback = feedbackByArea(report)
   const shownFeedback = (area: FormArea) => (isEveryFieldShown || touched.has(area) ? feedback[area] : undefined)
+  const parsedMetadata = parseMetadataText(metadataText)
+  const isJsonInvalid = "error" in parsedMetadata
+  const metadataValues = "metadata" in parsedMetadata ? parsedMetadata.metadata : {}
+  const metadataShownFeedback = metadataFeedback(shownFeedback("metadata"), metadataError, isEveryFieldShown || touched.has("metadata"))
+  const hasMetadataFeedback = Boolean(metadataShownFeedback && (metadataShownFeedback.errors.length || metadataShownFeedback.warnings.length))
+  const shouldOpenJson = isJsonInvalid || hasMetadataFeedback
+
+  useEffect(() => {
+    if (shouldOpenJson) setIsJsonOpen(true)
+  }, [shouldOpenJson])
+
+  // Runs after the render that shows the new feedback, so the invalid field already carries aria-invalid.
+  useEffect(() => {
+    if (!focusRequest) return
+    if (focusRequest.target === "start") {
+      const firstField = formRef.current?.querySelector<HTMLElement>("input, textarea, select")
+      firstField?.focus({ preventScroll: true })
+      formRef.current?.scrollIntoView({ block: "start", behavior: scrollBehavior() })
+      return
+    }
+    const invalid = formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"], [data-invalid-section="true"]')
+    if (!invalid) return
+    // A field inside the closed JSON box cannot take focus until the box is open.
+    const enclosingDetails = invalid.closest("details")
+    if (enclosingDetails) enclosingDetails.open = true
+    invalid.focus({ preventScroll: true })
+    invalid.scrollIntoView({ block: "center", behavior: scrollBehavior() })
+  }, [focusRequest])
+
+  useEffect(() => {
+    if (!posted) return
+    postedRef.current?.focus({ preventScroll: true })
+    postedRef.current?.scrollIntoView({ block: "center", behavior: scrollBehavior() })
+  }, [posted])
+
+  /** Ask for focus to move to the first invalid field after the next render. */
+  const requestInvalidFocus = () => setFocusRequest((current) => ({ target: "invalid", token: (current?.token ?? 0) + 1 }))
+
+  /**
+   * An optional field changed: write it into the JSON text, the single source of truth.
+   * @param key - the metadata key.
+   * @param value - the new value; empty text or null removes the key.
+   */
+  const setMetadataValue = (key: string, value: unknown) => {
+    const updated = withMetadataValue(metadataRef.current, key, value)
+    if (updated === null) return
+    metadataRef.current = updated
+    setMetadataText(updated)
+  }
+
+  /** Clear everything so the user can post another listing. */
+  const startAnother = () => {
+    if (checkTimer.current) clearTimeout(checkTimer.current)
+    checkController.current?.abort()
+    locateController.current?.abort()
+    photosRef.current.forEach((photo) => URL.revokeObjectURL(photo.previewUrl))
+    const blankFields = emptyFields()
+    fieldsRef.current = blankFields
+    metadataRef.current = ""
+    lastLocatedPoint.current = null
+    setFields(blankFields)
+    setMetadataText("")
+    setPhotos([])
+    setReport(null)
+    setPosted(null)
+    setFormError(null)
+    setPhotoError(null)
+    setMetadataError(null)
+    setTouched(new Set())
+    setIsEveryFieldShown(false)
+    setIsJsonOpen(false)
+    setLocationStatus(undefined)
+    setFocusRequest((current) => ({ target: "start", token: (current?.token ?? 0) + 1 }))
+  }
 
   useEffect(() => {
     const controller = new AbortController()
@@ -276,6 +390,7 @@ function ListingFormBody() {
    */
   const addPhotos = (files: FileList | null) => {
     if (!files) return
+    setPhotoError(null)
     const room = photoLimit - photosRef.current.length
     const picked = Array.from(files).slice(0, Math.max(0, room)).map((file) => ({
       id: `${file.name}-${file.size}-${crypto.randomUUID()}`,
@@ -377,6 +492,8 @@ function ListingFormBody() {
     const built = buildListingDocument(fields, metadataText)
     if ("error" in built) {
       setFormError(built.error)
+      setMetadataError(built.error)
+      requestInvalidFocus()
       return null
     }
     return built.document
@@ -389,13 +506,16 @@ function ListingFormBody() {
     setIsEveryFieldShown(true)
     if (checkTimer.current) clearTimeout(checkTimer.current)
     setBusy("checking")
-    await runCheck()
+    const checked = await runCheck()
     setBusy(null)
+    if (checked && !checked.is_valid) requestInvalidFocus()
+    else if (isJsonInvalid) requestInvalidFocus()
   }
 
   /** Post the listing with its photos. */
   const post = async () => {
     setFormError(null)
+    setPhotoError(null)
     setPosted(null)
     setIsEveryFieldShown(true)
     const document = documentOrNull()
@@ -406,7 +526,8 @@ function ListingFormBody() {
       return
     }
     if (ready.length === 0) {
-      setFormError("Vui lòng thêm ít nhất 1 ảnh.")
+      setPhotoError("Vui lòng thêm ít nhất 1 ảnh.")
+      requestInvalidFocus()
       return
     }
     const body = new FormData()
@@ -429,7 +550,10 @@ function ListingFormBody() {
       const data = error instanceof HttpError
         ? (error.payload as ApiEnvelope<{ id?: number; report?: ListingReport }> | null)?.data
         : undefined
-      if (data?.report) setReport(data.report)
+      if (data?.report) {
+        setReport(data.report)
+        if (!data.report.is_valid) requestInvalidFocus()
+      }
       if (error instanceof HttpError && error.status === 409 && typeof data?.id === "number" && data.report) {
         setPosted({ id: data.id, report: data.report, wasPostedBefore: true })
         return
@@ -443,7 +567,7 @@ function ListingFormBody() {
   const processing = photos.filter((photo) => photo.status === "processing").length
 
   return (
-    <form className="space-y-8" onSubmit={(event) => { event.preventDefault(); void post() }} noValidate>
+    <form ref={formRef} className="space-y-8" onSubmit={(event) => { event.preventDefault(); void post() }} noValidate>
       <section className="space-y-4 rounded-xl border border-border bg-card p-4 sm:p-6" aria-labelledby="listing-main">
         <h2 id="listing-main" className="text-base font-semibold text-foreground">Thông tin chính</h2>
         <Field label="Tiêu đề" feedback={shownFeedback("title")}>
@@ -516,7 +640,9 @@ function ListingFormBody() {
           onPick={(location) => void pickLocation(location)} onClear={clearLocation} />
       </section>
 
-      <section className="space-y-4 rounded-xl border border-border bg-card p-4 sm:p-6" aria-labelledby="listing-photos">
+      <section className="space-y-4 rounded-xl border border-border bg-card p-4 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background sm:p-6"
+        aria-labelledby="listing-photos" aria-describedby={photoError ? "listing-photos-error" : undefined}
+        tabIndex={-1} data-invalid-section={photoError ? "true" : undefined}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 id="listing-photos" className="text-base font-semibold text-foreground">Ảnh</h2>
@@ -528,6 +654,11 @@ function ListingFormBody() {
             <ImagePlus className="h-4 w-4" aria-hidden />Chọn ảnh
           </Button>
         </div>
+        {photoError && (
+          <p id="listing-photos-error" role="alert" className="flex gap-1.5 text-xs text-destructive">
+            <XCircle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden />{photoError}
+          </p>
+        )}
         {photos.length > 0 && (
           <ul className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-5">
             {photos.map((photo, index) => (
@@ -551,35 +682,85 @@ function ListingFormBody() {
       </section>
 
       <section className="space-y-4 rounded-xl border border-border bg-card p-4 sm:p-6" aria-labelledby="listing-metadata">
-        <h2 id="listing-metadata" className="text-base font-semibold text-foreground">Thông tin thêm (JSON)</h2>
-        <Field label="Các trường tùy chọn" hint="bedroom_count, bathroom_count, legal_status, furnishing, latitude, longitude, street, project, nearby_amenities"
-          feedback={metadataFeedback(shownFeedback("metadata"), metadataError, isEveryFieldShown || touched.has("metadata"))}>
-          {({ id, describedBy, isInvalid }) => (
-            <textarea id={id} aria-describedby={describedBy} aria-invalid={isInvalid || undefined} rows={10} spellCheck={false}
-              value={metadataText} placeholder={METADATA_EXAMPLE} className={cn(FIELD_CLASS, "font-mono text-xs md:text-xs")}
-              onChange={(event) => setMetadataText(event.target.value)} onBlur={() => leaveField("metadata")} />
-          )}
-        </Field>
-        {reference && (
-          <details className="text-xs text-muted-foreground">
-            <summary className="cursor-pointer text-foreground">Giá trị hợp lệ của legal_status và furnishing</summary>
-            <dl className="mt-2 grid gap-x-4 gap-y-1 sm:grid-cols-[auto_1fr]">
-              {[...reference.legal_statuses, ...reference.furnishings].map((option) => (
-                <div key={option.code} className="contents">
-                  <dt className="font-mono">{option.code}</dt>
-                  <dd>{option.label}</dd>
-                </div>
-              ))}
-            </dl>
-          </details>
+        <div>
+          <h2 id="listing-metadata" className="text-base font-semibold text-foreground">Thông tin thêm</h2>
+          <p className="text-xs text-muted-foreground">Không bắt buộc</p>
+        </div>
+        {metadataShownFeedback && hasMetadataFeedback && (
+          <div aria-live="polite"><FieldFeedback feedback={metadataShownFeedback} /></div>
         )}
+        {isJsonInvalid && <p id="listing-metadata-note" className="text-xs text-muted-foreground">Sửa lỗi JSON bên dưới để dùng các ô này.</p>}
+        <fieldset disabled={isJsonInvalid} aria-describedby={isJsonInvalid ? "listing-metadata-note" : undefined}
+          className="grid gap-4 disabled:opacity-60 sm:grid-cols-2">
+          <legend className="sr-only">Thông tin thêm</legend>
+          <Field label="Số phòng ngủ">
+            {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} type="number" min={0} inputMode="numeric"
+              value={formatMetadataValue(metadataValues, "bedroom_count")}
+              onChange={(event) => setMetadataValue("bedroom_count", event.target.value === "" ? null : Number(event.target.value))}
+              onBlur={() => leaveField("metadata")} />}
+          </Field>
+          <Field label="Số phòng tắm">
+            {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} type="number" min={0} inputMode="numeric"
+              value={formatMetadataValue(metadataValues, "bathroom_count")}
+              onChange={(event) => setMetadataValue("bathroom_count", event.target.value === "" ? null : Number(event.target.value))}
+              onBlur={() => leaveField("metadata")} />}
+          </Field>
+          <Field label="Pháp lý">
+            {({ id, describedBy }) => (
+              <MetadataSelect id={id} describedBy={describedBy} options={reference?.legal_statuses ?? []}
+                value={formatMetadataValue(metadataValues, "legal_status")}
+                onChange={(code) => { setMetadataValue("legal_status", code); leaveField("metadata") }} />
+            )}
+          </Field>
+          <Field label="Nội thất">
+            {({ id, describedBy }) => (
+              <MetadataSelect id={id} describedBy={describedBy} options={reference?.furnishings ?? []}
+                value={formatMetadataValue(metadataValues, "furnishing")}
+                onChange={(code) => { setMetadataValue("furnishing", code); leaveField("metadata") }} />
+            )}
+          </Field>
+          <Field label="Đường">
+            {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} value={formatMetadataValue(metadataValues, "street")}
+              onChange={(event) => setMetadataValue("street", event.target.value)} onBlur={() => leaveField("metadata")} />}
+          </Field>
+          <Field label="Dự án">
+            {({ id, describedBy }) => <Input id={id} aria-describedby={describedBy} value={formatMetadataValue(metadataValues, "project")}
+              onChange={(event) => setMetadataValue("project", event.target.value)} onBlur={() => leaveField("metadata")} />}
+          </Field>
+        </fieldset>
+        <details open={isJsonOpen} onToggle={(event) => setIsJsonOpen(event.currentTarget.open)} className="text-sm">
+          <summary className="cursor-pointer py-1 font-medium text-foreground">Nhập dạng JSON (nâng cao)</summary>
+          <div className="mt-3 space-y-4">
+            <Field label="Các trường tùy chọn" hint="bedroom_count, bathroom_count, legal_status, furnishing, latitude, longitude, street, project, nearby_amenities"
+              feedback={metadataShownFeedback}>
+              {({ id, describedBy, isInvalid }) => (
+                <textarea id={id} aria-describedby={describedBy} aria-invalid={isInvalid || undefined} rows={10} spellCheck={false}
+                  value={metadataText} placeholder={METADATA_EXAMPLE} className={cn(FIELD_CLASS, "font-mono text-xs md:text-xs")}
+                  onChange={(event) => setMetadataText(event.target.value)} onBlur={() => leaveField("metadata")} />
+              )}
+            </Field>
+            {reference && (
+              <details className="text-xs text-muted-foreground">
+                <summary className="cursor-pointer text-foreground">Giá trị hợp lệ của legal_status và furnishing</summary>
+                <dl className="mt-2 grid gap-x-4 gap-y-1 sm:grid-cols-[auto_1fr]">
+                  {[...reference.legal_statuses, ...reference.furnishings].map((option) => (
+                    <div key={option.code} className="contents">
+                      <dt className="font-mono">{option.code}</dt>
+                      <dd>{option.label}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </details>
+            )}
+          </div>
+        </details>
       </section>
 
       {formError && <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">{formError}</p>}
 
       <div className="flex flex-wrap gap-3">
         <Button type="button" variant="outline" onClick={() => void check()} disabled={busy !== null}>
-          {busy === "checking" && <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden />}Kiểm tra
+          {busy === "checking" && <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden />}Kiểm tra trước khi đăng
         </Button>
         <Button type="submit" disabled={busy !== null || processing > 0}>
           {busy === "posting" && <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden />}Đăng tin
@@ -587,13 +768,15 @@ function ListingFormBody() {
       </div>
 
       {posted && (
-        <div role="status" className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card p-4 text-sm">
-          <CheckCircle2 className="h-5 w-5 text-primary" aria-hidden />
+        <div ref={postedRef} role="status" tabIndex={-1}
+          className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card p-4 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background">
+          <CheckCircle2 className="h-5 w-5 text-success" aria-hidden />
           <span className="text-foreground">{posted.wasPostedBefore ? "Bạn đã đăng tin này trước đó." : "Đã đăng tin."}</span>
-          <Link href={`/chi-tiet/${posted.id}`} className="font-medium text-primary hover:underline">Xem tin</Link>
+          <Link href={`/chi-tiet/${posted.id}`} className="inline-flex min-h-6 items-center font-medium text-primary hover:underline">Xem tin</Link>
+          <Button type="button" variant="outline" size="sm" onClick={startAnother}>Đăng tin khác</Button>
         </div>
       )}
-      {report && isEveryFieldShown && <ListingReportView report={report} />}
+      {report && isEveryFieldShown && !posted && <ListingReportView report={report} />}
     </form>
   )
 }
@@ -607,9 +790,36 @@ function ListingReportView({ report }: { report: ListingReport }) {
   return (
     <p role="status" className="flex items-center gap-2 rounded-xl border border-border bg-card p-4 text-sm text-foreground">
       {report.is_valid
-        ? <><CheckCircle2 className="h-5 w-5 text-primary" aria-hidden />Tin hợp lệ.</>
+        ? <><CheckCircle2 className="h-5 w-5 text-success" aria-hidden />Tin hợp lệ. Bấm Đăng tin để hoàn tất.</>
         : <><XCircle className="h-5 w-5 text-destructive" aria-hidden />Tin chưa hợp lệ: còn {report.errors.length} lỗi, xem ở từng ô phía trên.</>}
     </p>
+  )
+}
+
+/**
+ * A select for an optional field whose values come from a reference list: shows labels, stores codes.
+ * @param props.id - the control's id, for its label.
+ * @param props.describedBy - ids of the hint and feedback, if any.
+ * @param props.options - the reference list (code and label).
+ * @param props.value - the code now in the JSON, or "" when none.
+ * @param props.onChange - called with the chosen code, or "" for "Chưa chọn".
+ * @returns the select element; a code that is not in the list stays selectable so typed JSON is not hidden.
+ */
+function MetadataSelect({ id, describedBy, options, value, onChange }: {
+  id: string
+  describedBy?: string
+  options: ListingOption[]
+  value: string
+  onChange: (code: string) => void
+}) {
+  const isUnknown = value !== "" && !options.some((option) => option.code === value)
+  return (
+    <select id={id} aria-describedby={describedBy} value={value} className={cn(FIELD_CLASS, "h-9 py-1")}
+      onChange={(event) => onChange(event.target.value)}>
+      <option value="">Chưa chọn</option>
+      {isUnknown && <option value={value}>{value}</option>}
+      {options.map((option) => <option key={option.code} value={option.code}>{option.label}</option>)}
+    </select>
   )
 }
 

@@ -9,6 +9,7 @@ import { useEffect, useState, type ReactNode } from "react"
 import Link from "next/link"
 import { Tabs } from "@/components/tabs"
 import { Skeleton } from "@/components/ui/skeleton"
+import { authHeaders } from "@/lib/auth-context"
 import { fetchJson, HttpError, isAbortError, type ApiEnvelope } from "@/lib/http"
 import {
   BoxPlot,
@@ -117,7 +118,7 @@ function DataOverview({ reloadCount }: { reloadCount: number }) {
   useEffect(() => {
     const controller = new AbortController()
     setError(null)
-    fetchJson<ApiEnvelope<MonitoringSnapshot>>("/api/monitoring", { signal: controller.signal }, LOAD_ERROR)
+    fetchJson<ApiEnvelope<MonitoringSnapshot>>("/api/monitoring", { headers: authHeaders(), signal: controller.signal }, LOAD_ERROR)
       .then((body) => {
         if (body?.data) setSnapshot(body.data)
         else setError(LOAD_ERROR)
@@ -225,7 +226,7 @@ function QualitySection({ snapshot }: { snapshot: MonitoringSnapshot }) {
           columns: ["Tin", "Loại", "Giá (tỷ)", "Diện tích (m²)", "Đơn giá (triệu/m²)", "z"],
           numericColumns: [2, 3, 4, 5],
           rows: suspicious.listings.slice(0, isEverySuspiciousShown ? undefined : SUSPICIOUS_PREVIEW).map((item) => [
-            <Link key={item.id} href={`/chi-tiet/${item.id}`} className="line-clamp-1 max-w-[22rem] text-primary hover:underline">
+            <Link key={item.id} href={`/chi-tiet/${item.id}`} className="line-clamp-1 max-w-[22rem] py-1 text-primary hover:underline">
               {item.title || `Tin ${item.listing_id}`}
             </Link>,
             item.property_type ?? "—", formatNumber(item.price, 3), formatNumber(item.area, 1),
@@ -234,7 +235,7 @@ function QualitySection({ snapshot }: { snapshot: MonitoringSnapshot }) {
         }} />
         {suspicious.listings.length > SUSPICIOUS_PREVIEW && (
           <button type="button" onClick={() => setIsEverySuspiciousShown((current) => !current)}
-            className="mt-2 text-xs text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+            className="mt-2 inline-flex min-h-6 items-center text-xs text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
             {isEverySuspiciousShown ? "Thu gọn" : `Xem tất cả (${suspicious.listings.length})`}
           </button>
         )}
@@ -327,7 +328,7 @@ function ModelSection({ model }: { model: NonNullable<MonitoringSnapshot["model"
     new: VIZ.series1, both: VIZ.series3, old: VIZ.series2, catalog: VIZ.series1, user: VIZ.series2,
   }
   const sources: Segment[] = sourceOrder.filter((key) => model.composition.train_by_source[key]).map((key) => ({
-    key, name: SOURCE_LABELS[key] ?? key, value: model.composition.train_by_source[key], color: sourceColors[key], ink: "light",
+    key, name: SOURCE_LABELS[key] ?? key, value: model.composition.train_by_source[key], color: sourceColors[key],
   }))
   // The last count is after outlier removal in both report kinds (data/v3 adds an encoding step, the server a locating step).
   const stepRows = model.composition.step_rows
@@ -403,9 +404,9 @@ function PredictionSection({ predictions, catalogSize }: {
   catalogSize: number
 }) {
   const verdictSegments = (group: VerdictGroup): Segment[] => [
-    { key: "below", name: "Thấp hơn khoảng", value: group.below, color: VIZ.below, ink: "light" },
-    { key: "within", name: "Trong khoảng", value: group.within, color: VIZ.within, ink: "dark" },
-    { key: "above", name: "Cao hơn khoảng", value: group.above, color: VIZ.above, ink: "light" },
+    { key: "below", name: "Thấp hơn khoảng", value: group.below, color: VIZ.below },
+    { key: "within", name: "Trong khoảng", value: group.within, color: VIZ.within },
+    { key: "above", name: "Cao hơn khoảng", value: group.above, color: VIZ.above },
   ]
   const groupTotals = Object.fromEntries(predictions.verdicts.map((group) => [group.group, group.below + group.within + group.above]))
   const differences = predictions.difference_histogram.map((row) => ({

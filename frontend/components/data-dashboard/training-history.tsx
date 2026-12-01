@@ -76,7 +76,7 @@ export function TrainingHistory({ onModelChanged }: { onModelChanged?: () => voi
 
   useEffect(() => {
     const controller = new AbortController()
-    fetchJson<ApiEnvelope<History>>(`/api/models/price/runs?limit=${RUN_LIMIT}`, { signal: controller.signal }, LOAD_ERROR)
+    fetchJson<ApiEnvelope<History>>(`/api/models/price/runs?limit=${RUN_LIMIT}`, { headers: authHeaders(), signal: controller.signal }, LOAD_ERROR)
       .then((body) => {
         if (!body?.data) {
           setError(LOAD_ERROR)

@@ -95,6 +95,8 @@ interface AIChatProps {
   /** Human-readable summary of the applied criteria, shown above the conversation. */
   criteria?: string[]
   onEditCriteria?: () => void
+  /** A question to put in the input, unsent, e.g. the keyword a buyer searched before opening the advisor. */
+  draftMessage?: string
 }
 
 const SUGGESTED_PROMPTS = [
@@ -106,7 +108,7 @@ const SUGGESTED_PROMPTS = [
 
 /** Greeting that opens every new chat; also how a stored greeting is recognised and kept out of history. */
 const WELCOME_CONTENT =
-  "Xin chào! Tôi là trợ lý AI chuyên về bất động sản. Dựa trên các tiêu chí bạn đang nhập, tôi có thể giúp bạn tìm căn hộ hoặc nhà phố phù hợp nhất. Bạn muốn tôi gợi ý Căn hộ/Nhà đất như thế nào?"
+  "Xin chào. Tôi là trợ lý AI chuyên về bất động sản. Dựa trên các tiêu chí bạn đang nhập, tôi có thể giúp bạn tìm căn hộ hoặc nhà phố phù hợp nhất. Bạn muốn tôi gợi ý Căn hộ/Nhà đất như thế nào?"
 
 /** Id of the greeting message; a chat holds at most one. */
 const WELCOME_MESSAGE_ID = "welcome"
@@ -297,7 +299,7 @@ const ChatMessageRow = memo(function ChatMessageRow({ message, isPending, thumbs
     <div className={`flex gap-3 ${message.role === "user" ? "justify-end" : "justify-start"}`}>
       {message.role === "ai" && (
         <div className={cn("mt-0.5 w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0",
-          message.isError ? "bg-destructive text-white" : "bg-secondary")}>
+          message.isError ? "bg-destructive text-destructive-foreground" : "bg-secondary")}>
           {message.isError
             ? <TriangleAlert className="w-4 h-4" aria-hidden />
             : <Sparkles className="w-4 h-4 text-primary" aria-hidden />}
@@ -313,7 +315,7 @@ const ChatMessageRow = memo(function ChatMessageRow({ message, isPending, thumbs
               ? "ml-auto w-fit bg-primary text-primary-foreground rounded-tr-sm"
               : "w-fit max-w-full bg-card border border-border text-foreground rounded-tl-sm",
             // Errors stand out: a failing model or provider must be noticed and fixed, not read past.
-            message.isError && "border-2 border-destructive bg-destructive/10 text-destructive [&_*]:text-destructive",
+            message.isError && "border-destructive/30 bg-destructive-soft text-destructive [&_*]:text-destructive",
           )}
         >
           {isPending ? (
@@ -410,7 +412,7 @@ const ChatMessageRow = memo(function ChatMessageRow({ message, isPending, thumbs
         )}
 
         {!isPending && (
-          <p className={`text-[10px] mt-1 text-muted-foreground ${message.role === "user" ? "text-right" : ""}`}>
+          <p className={`text-xs mt-1 text-muted-foreground ${message.role === "user" ? "text-right" : ""}`}>
             {message.timestamp}
           </p>
         )}
@@ -428,6 +430,8 @@ interface ChatComposerProps {
   isWaitingForReply: boolean
   /** Receives the raw input; returns true when the message was accepted and the input may be cleared. */
   onSend: (text: string) => boolean
+  /** Text to place in the input when it changes; the buyer still reviews and sends it. */
+  draft?: string
 }
 
 /**
@@ -436,8 +440,12 @@ interface ChatComposerProps {
  * @param props - see ChatComposerProps.
  * @returns the composer area element.
  */
-function ChatComposer({ isDisabled, isSendBlocked, isWaitingForReply, onSend }: ChatComposerProps) {
+function ChatComposer({ isDisabled, isSendBlocked, isWaitingForReply, onSend, draft }: ChatComposerProps) {
   const [inputValue, setInputValue] = useState("")
+
+  useEffect(() => {
+    if (draft) setInputValue(draft)
+  }, [draft])
 
   const submitInput = () => {
     if (onSend(inputValue)) setInputValue("")
@@ -465,7 +473,7 @@ function ChatComposer({ isDisabled, isSendBlocked, isWaitingForReply, onSend }: 
         <textarea
           rows={1}
           aria-label="Tin nhắn cho trợ lý"
-          placeholder="Ví dụ: căn hộ 2PN ở Thủ Đức dưới 4 tỷ, gần trường học…"
+          placeholder={isDisabled ? "Thêm API key để đặt câu hỏi" : "Ví dụ: căn hộ 2PN ở Thủ Đức dưới 4 tỷ, gần trường học…"}
           className="max-h-36 min-h-9 flex-1 resize-none bg-transparent py-2 text-sm outline-none [field-sizing:content] placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
           value={inputValue}
           onChange={(event) => setInputValue(event.target.value)}
@@ -482,14 +490,14 @@ function ChatComposer({ isDisabled, isSendBlocked, isWaitingForReply, onSend }: 
           {isWaitingForReply ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
         </Button>
       </form>
-      <p className="mx-auto mt-1.5 max-w-3xl text-center text-[11px] text-muted-foreground">
+      <p className="mx-auto mt-1.5 max-w-3xl text-center text-xs text-muted-foreground">
         Trợ lý AI có thể sai sót. Hãy kiểm tra pháp lý và thông tin thực tế trước khi giao dịch.
       </p>
     </div>
   )
 }
 
-export function AIChat({ filters: propFilters = {}, criteria = [], onEditCriteria }: AIChatProps) {
+export function AIChat({ filters: propFilters = {}, criteria = [], onEditCriteria, draftMessage }: AIChatProps) {
   const { user, loading: authLoading } = useAuth()
   const [messages, setMessages] = useState<ChatMessage[]>(() => [createWelcomeMessage("")])
   // Id of the placeholder awaiting a reply; null when no reply is in flight.
@@ -761,7 +769,7 @@ export function AIChat({ filters: propFilters = {}, criteria = [], onEditCriteri
           <Sparkles className="w-5 h-5" />
         </div>
         <div className="flex-1 min-w-0">
-          <h3 className="font-semibold text-foreground leading-tight">Trợ lý tư vấn bất động sản</h3>
+          <h1 className="font-semibold text-foreground leading-tight">Trợ lý tư vấn bất động sản</h1>
           <p className="text-xs text-muted-foreground truncate">Mô tả nhu cầu, trợ lý sẽ gợi ý và giải thích lý do</p>
         </div>
         {onEditCriteria && (
@@ -795,7 +803,7 @@ export function AIChat({ filters: propFilters = {}, criteria = [], onEditCriteri
               className={`flex max-w-56 items-center gap-1.5 whitespace-nowrap text-xs px-2.5 py-1.5 rounded-full border transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
                 c.id === conversationId
                   ? "bg-primary text-primary-foreground border-primary"
-                  : "bg-background text-foreground border-border hover:bg-muted"
+                  : "bg-background text-foreground border-border hover:border-primary hover:bg-accent"
               }`}
             >
               <MessageSquare className="h-3 w-3 shrink-0" />
@@ -810,7 +818,7 @@ export function AIChat({ filters: propFilters = {}, criteria = [], onEditCriteri
         <div className="shrink-0 flex items-center gap-2 overflow-x-auto px-4 py-2 border-b border-border bg-accent/60 text-xs">
           <span className="shrink-0 font-medium text-accent-foreground">Tiêu chí:</span>
           {criteria.map((item) => (
-            <span key={item} className="shrink-0 rounded-full border border-primary/20 bg-card px-2.5 py-1 text-foreground">
+            <span key={item} className="shrink-0 rounded-full border border-border bg-card px-2.5 py-1 text-foreground">
               {item}
             </span>
           ))}
@@ -820,6 +828,21 @@ export function AIChat({ filters: propFilters = {}, criteria = [], onEditCriteri
       {/* Chat Messages */}
       <div ref={messagesContainerRef} className="flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-3xl space-y-5 px-4 py-6">
+          {llmSettingsStatus === "missing" && (
+            <div className="flex flex-col gap-3 rounded-xl border border-warning/40 bg-warning-soft p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-start gap-3">
+                <KeyRound className="mt-0.5 h-5 w-5 shrink-0 text-warning" aria-hidden />
+                <div>
+                  <p className="font-semibold text-foreground">Cần API key để dùng Tư vấn AI</p>
+                  <p className="mt-0.5 text-sm text-muted-foreground">Key chỉ lưu trong trình duyệt của bạn.</p>
+                </div>
+              </div>
+              <Button asChild size="sm" className="shrink-0">
+                <Link href={LLM_SETTINGS_HREF}>Thêm API key</Link>
+              </Button>
+            </div>
+          )}
+
           {/* A log region announces new messages and finished replies to screen readers. */}
           <div role="log" aria-live="polite" className="space-y-5">
             {messages.map((message) => (
@@ -833,21 +856,6 @@ export function AIChat({ filters: propFilters = {}, criteria = [], onEditCriteri
             ))}
           </div>
 
-          {llmSettingsStatus === "missing" && (
-            <div className="flex flex-col gap-3 rounded-xl border border-primary/20 bg-accent/60 p-4 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex items-start gap-3">
-                <KeyRound className="mt-0.5 h-5 w-5 shrink-0 text-primary" aria-hidden />
-                <div>
-                  <p className="font-semibold text-foreground">Cần API key để dùng Tư vấn AI</p>
-                  <p className="mt-0.5 text-sm text-muted-foreground">Key chỉ lưu trong trình duyệt của bạn.</p>
-                </div>
-              </div>
-              <Button asChild size="sm" className="shrink-0">
-                <Link href={LLM_SETTINGS_HREF}>Thêm API key</Link>
-              </Button>
-            </div>
-          )}
-
           {isFreshChat && (
             <div className="grid gap-2 pl-11 sm:grid-cols-2">
               {SUGGESTED_PROMPTS.map((prompt) => (
@@ -856,7 +864,7 @@ export function AIChat({ filters: propFilters = {}, criteria = [], onEditCriteri
                   type="button"
                   onClick={() => sendMessage(prompt)}
                   disabled={isSendBlocked}
-                  className="rounded-xl border border-border bg-card px-4 py-3 text-left text-sm text-foreground transition-colors hover:border-primary/40 hover:bg-accent disabled:opacity-50"
+                  className="rounded-xl border border-border bg-card px-4 py-3 text-left text-sm text-foreground transition-colors hover:border-primary hover:bg-accent disabled:opacity-50 disabled:hover:border-border disabled:hover:bg-card"
                 >
                   {prompt}
                 </button>
@@ -872,6 +880,7 @@ export function AIChat({ filters: propFilters = {}, criteria = [], onEditCriteri
         isSendBlocked={isSendBlocked}
         isWaitingForReply={isLoading}
         onSend={sendMessage}
+        draft={draftMessage}
       />
     </div>
   )

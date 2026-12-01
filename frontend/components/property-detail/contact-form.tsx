@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
-import { CheckCircle2, Heart, Share2, Sparkles } from 'lucide-react'
+import { ArrowRight, CheckCircle2, Heart, Share2, Sparkles } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -141,7 +141,7 @@ export function ContactForm({ listingId }: ContactFormProps) {
 
       <div className="grid grid-cols-2 gap-2">
         <Button type="button" variant="outline" className="bg-card" onClick={handleSave} aria-pressed={saved}>
-          <Heart className={cn('h-4 w-4', saved && 'fill-price text-price')} />
+          <Heart className={cn('h-4 w-4', saved && 'fill-primary text-primary')} />
           {saved ? 'Đã lưu' : 'Lưu tin'}
         </Button>
         <Button type="button" variant="outline" className="bg-card" onClick={handleShare}>
@@ -153,13 +153,14 @@ export function ContactForm({ listingId }: ContactFormProps) {
 
       <Link
         href="/tim-kiem-chuyen-sau"
-        className="flex items-center gap-3 rounded-xl border border-primary/20 bg-accent p-4 text-sm transition-colors hover:border-primary/40"
+        className="flex items-center gap-3 rounded-xl border border-primary/20 bg-accent p-4 text-sm transition-colors hover:border-primary hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       >
         <Sparkles className="h-5 w-5 flex-shrink-0 text-primary" />
-        <span>
+        <span className="min-w-0 flex-1">
           <span className="block font-semibold text-accent-foreground">Hỏi trợ lý AI</span>
           <span className="text-muted-foreground">So sánh với các lựa chọn khác theo nhu cầu của bạn</span>
         </span>
+        <ArrowRight className="h-4 w-4 flex-shrink-0 text-primary" aria-hidden="true" />
       </Link>
     </div>
   )

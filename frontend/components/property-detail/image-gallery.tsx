@@ -77,7 +77,7 @@ export function ImageGallery({ images, title }: ImageGalleryProps) {
             <button
               type="button"
               aria-label="Ảnh trước"
-              className="absolute left-3 top-1/2 -translate-y-1/2 rounded-full bg-white/90 p-2 text-slate-800 shadow-md transition-opacity hover:bg-white focus-visible:opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
+              className="absolute left-3 top-1/2 -translate-y-1/2 rounded-full bg-card/90 p-2 text-foreground shadow-md transition-opacity hover:bg-card focus-visible:opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
               onClick={goToPrevious}
             >
               <ChevronLeft className="h-5 w-5" />
@@ -85,7 +85,7 @@ export function ImageGallery({ images, title }: ImageGalleryProps) {
             <button
               type="button"
               aria-label="Ảnh sau"
-              className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full bg-white/90 p-2 text-slate-800 shadow-md transition-opacity hover:bg-white focus-visible:opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
+              className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full bg-card/90 p-2 text-foreground shadow-md transition-opacity hover:bg-card focus-visible:opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
               onClick={goToNext}
             >
               <ChevronRight className="h-5 w-5" />

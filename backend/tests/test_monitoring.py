@@ -175,6 +175,26 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 503)
         self.assertNotIn(b"db.internal", response.body)
 
+    def test_only_signed_in_users_see_the_dashboard(self):
+        import httpx
+        from src.main import app
+        from src.services.auth.dependencies import get_current_user
+
+        async def fetch(user):
+            if user is not None:
+                app.dependency_overrides[get_current_user] = lambda: user
+            try:
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                    return await client.get("/v1/monitoring")
+            finally:
+                app.dependency_overrides.pop(get_current_user, None)
+
+        with patch.object(view_monitoring.monitoring_service, "snapshot", return_value={"kpis": {"listings": 3}}):
+            anonymous = asyncio.run(fetch(None))
+            signed_in = asyncio.run(fetch({"id": 7, "username": "lan"}))
+        self.assertEqual(anonymous.status_code, 401)
+        self.assertEqual((signed_in.status_code, signed_in.json()["data"]["kpis"]["listings"]), (200, 3))
+
 
 if __name__ == "__main__":
     unittest.main()

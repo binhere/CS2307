@@ -156,7 +156,7 @@ export function LocationPicker({ value, onPick, onClear, status }: {
         <div className="relative mt-1.5">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
           <Input id={searchId} value={query} autoComplete="off" placeholder="Tên đường, dự án hoặc địa điểm" className="pl-9"
-            aria-controls={resultsId} aria-expanded={places.length > 0} onChange={(event) => setQuery(event.target.value)} />
+            onChange={(event) => setQuery(event.target.value)} />
           {searchState === "searching" && (
             <Loader2 className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-muted-foreground motion-reduce:animate-none" aria-hidden />
           )}
@@ -173,7 +173,9 @@ export function LocationPicker({ value, onPick, onClear, status }: {
           ))}
         </ul>
         <p role="status" className="mt-1 text-xs text-muted-foreground">
-          {searchState === "empty" ? "Không tìm thấy địa chỉ này trong TP.HCM." : searchState === "error" ? "Lỗi khi tìm địa chỉ. Vui lòng thử lại." : ""}
+          {searchState === "empty" ? "Không tìm thấy địa chỉ này trong TP.HCM."
+            : searchState === "error" ? "Lỗi khi tìm địa chỉ. Vui lòng thử lại."
+              : places.length > 0 ? `Có ${places.length} gợi ý địa chỉ` : ""}
         </p>
       </div>
       {/* isolate: Leaflet's panes use z-index 400+, which must not cover the sticky header. */}

@@ -1,8 +1,8 @@
 "use client"
 
-import { useState } from "react"
+import { Suspense, useState } from "react"
 import Link from "next/link"
-import { useRouter } from "next/navigation"
+import { useRouter, useSearchParams } from "next/navigation"
 import { Loader2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -11,9 +11,28 @@ import { AuthShell } from "@/components/auth-shell"
 import { DEMO_ACCOUNT } from "@/lib/demo-account"
 import { safeRedirectPath } from "@/lib/listing-submission"
 
+/**
+ * Sign-in page: a safe `next` path, when present, is where the visitor goes after signing in, where
+ * "Quay lại" leads, and what the sign-up link carries on.
+ * @returns the page wrapped in the Suspense boundary that useSearchParams needs.
+ */
 export default function LoginPage() {
+  return (
+    <Suspense fallback={null}>
+      <LoginContent />
+    </Suspense>
+  )
+}
+
+/**
+ * The sign-in form and its frame.
+ * @returns the page element.
+ */
+function LoginContent() {
   const { login } = useAuth()
   const router = useRouter()
+  const next = safeRedirectPath(useSearchParams().get("next"))
+  const nextQuery = next ? `?next=${encodeURIComponent(next)}` : ""
   const [username, setUsername] = useState("")
   const [password, setPassword] = useState("")
   const [error, setError] = useState<string | null>(null)
@@ -30,8 +49,7 @@ export default function LoginPage() {
     try {
       await login(account.username, account.password)
       // Pages that need an account send visitors here with ?next=<their path>.
-      const next = safeRedirectPath(new URLSearchParams(window.location.search).get("next"))
-      router.push(next ?? "/tim-kiem-chuyen-sau")
+      router.push(next ?? "/")
     } catch (err) {
       setError(err instanceof Error ? err.message : "Đăng nhập thất bại")
     } finally {
@@ -48,7 +66,8 @@ export default function LoginPage() {
     <AuthShell
       title="Đăng nhập"
       subtitle="Chào mừng bạn quay lại."
-      footer={<>Chưa có tài khoản? <Link href="/dang-ky" className="font-medium text-primary hover:underline">Đăng ký</Link></>}
+      backHref={next}
+      footer={<>Chưa có tài khoản? <Link href={`/dang-ky${nextQuery}`} className="inline-flex min-h-6 items-center font-medium text-primary hover:underline">Đăng ký</Link></>}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
         <label className="block">

@@ -3,9 +3,11 @@
 // Chart building blocks of the data dashboard, following the dataviz rules: thin marks (bars
 // at most 24px, 4px rounded data ends), hairline grid, a legend for two or more series,
 // values in the tooltip and in a table view for every chart, text in text colors only.
-// Colors are CSS variables (--viz-* in globals.css) so the palette lives in one place.
+// Colors are CSS variables (--viz-* in globals.css) so the palette lives in one place and follows
+// the theme. Where a chart shows more than one series, color is never the only cue: the palette
+// role also sets a line texture (bars, blocks) or a marker shape (scatter), and legends show both.
 
-import { useEffect, useRef, useState, type ReactNode } from "react"
+import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react"
 import { AlertTriangle, CircleCheck, OctagonAlert } from "lucide-react"
 import {
   Bar,
@@ -35,7 +37,84 @@ export const VIZ = {
   grid: "var(--viz-grid)",
   axis: "var(--viz-axis)",
   track: "var(--viz-track)",
+  reference: "var(--viz-reference)",
+  fillLabel: "var(--viz-fill-label)",
   ink: "var(--muted-foreground)",
+  surface: "var(--card)",
+}
+
+/** Line texture inside a filled mark: "rising" lines run like "/", "falling" lines like "\". */
+export type Texture = "rising" | "falling"
+
+/**
+ * Texture of each palette role that carries one. Following the role, not the series' position,
+ * keeps a series' look the same in every chart; on the diverging verdict scale the lines lean with
+ * the sign (above rising, below falling) and the neutral middle stays solid.
+ */
+const ROLE_TEXTURES: Record<string, Texture> = {
+  [VIZ.series2]: "rising",
+  [VIZ.series3]: "falling",
+  [VIZ.above]: "rising",
+  [VIZ.below]: "falling",
+}
+
+/**
+ * The texture that goes with a palette color.
+ * @param color - a VIZ color.
+ * @returns its texture, or undefined for solid roles.
+ */
+function findTexture(color: string): Texture | undefined {
+  return ROLE_TEXTURES[color]
+}
+
+/** Width of one texture period and of the surface-colored line inside it, in px. */
+const TEXTURE_PERIOD = 6
+const TEXTURE_LINE = 1.5
+
+/**
+ * CSS for an HTML block filled with a palette color: solid, or textured with surface-colored lines
+ * and a solid 1.5px inner edge so its outline keeps the color's full contrast.
+ * @param color - a VIZ color.
+ * @returns background and inner-edge styles.
+ */
+function buildFilledBlockStyle(color: string): CSSProperties {
+  const texture = findTexture(color)
+  if (!texture) return { background: color }
+  // CSS stripes run perpendicular to the gradient angle: 135deg draws "/", 45deg draws "\".
+  const angle = texture === "rising" ? 135 : 45
+  return {
+    background: `repeating-linear-gradient(${angle}deg, ${color} 0 ${TEXTURE_PERIOD - TEXTURE_LINE}px, ${VIZ.surface} ${TEXTURE_PERIOD - TEXTURE_LINE}px ${TEXTURE_PERIOD}px)`,
+    boxShadow: `inset 0 0 0 1.5px ${color}`,
+  }
+}
+
+/**
+ * SVG pattern for a textured bar: the color with surface-colored lines, matching buildFilledBlockStyle.
+ * @param props.id - pattern id, unique in the page.
+ * @param props.color - a VIZ color.
+ * @param props.texture - line direction.
+ * @returns the pattern element, to place inside <defs>.
+ */
+function TexturePattern({ id, color, texture }: { id: string; color: string; texture: Texture }) {
+  return (
+    <pattern id={id} width={TEXTURE_PERIOD} height={TEXTURE_PERIOD} patternUnits="userSpaceOnUse"
+      patternTransform={`rotate(${texture === "rising" ? 45 : -45})`}>
+      <rect width={TEXTURE_PERIOD} height={TEXTURE_PERIOD} style={{ fill: color }} />
+      <rect width={TEXTURE_LINE} height={TEXTURE_PERIOD} style={{ fill: VIZ.surface }} />
+    </pattern>
+  )
+}
+
+/** Scatter marker shape: circles, except squares for the second series' role. */
+type MarkerShape = "circle" | "square"
+
+/**
+ * The marker shape that goes with a palette color in a scatter plot.
+ * @param color - a VIZ color.
+ * @returns "square" for series 2, otherwise "circle".
+ */
+function findMarkerShape(color: string): MarkerShape {
+  return color === VIZ.series2 ? "square" : "circle"
 }
 
 const AXIS_TICK = { fontSize: 12, fill: VIZ.ink }
@@ -214,7 +293,24 @@ export function DataTable({ table }: { table: TableView }) {
 }
 
 /**
- * Legend for two or more series: a swatch shaped like the mark, then the name in text ink.
+ * A series' key mark at legend size: its color with the texture or marker shape it draws with.
+ * @param props.color - the series' VIZ color.
+ * @param props.mark - "bar" (a filled square, textured like the bar) or "dot" (the scatter marker).
+ * @returns the swatch, hidden from screen readers (the name next to it carries the meaning).
+ */
+function SeriesSwatch({ color, mark }: { color: string; mark: "bar" | "dot" }) {
+  if (mark === "dot") {
+    const isSquare = findMarkerShape(color) === "square"
+    return (
+      <span aria-hidden="true" className={cn("inline-block h-2.5 w-2.5 shrink-0", isSquare ? "rounded-[1px]" : "rounded-full")}
+        style={{ background: color }} />
+    )
+  }
+  return <span aria-hidden="true" className="inline-block h-3 w-3 shrink-0 rounded-[2px]" style={buildFilledBlockStyle(color)} />
+}
+
+/**
+ * Legend for two or more series: a swatch shaped and textured like the mark, then the name in text ink.
  * @param props.series - series in drawing order.
  * @param props.mark - "bar" (square swatch) or "dot".
  * @returns the legend row.
@@ -224,11 +320,7 @@ export function Legend({ series, mark = "bar" }: { series: SeriesSpec[]; mark?: 
     <ul className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
       {series.map((item) => (
         <li key={item.key} className="flex items-center gap-1.5">
-          <span
-            aria-hidden="true"
-            className={cn("inline-block h-2.5 w-2.5", mark === "dot" ? "rounded-full" : "rounded-[2px]")}
-            style={{ background: item.color }}
-          />
+          <SeriesSwatch color={item.color} mark={mark} />
           {item.name}
         </li>
       ))}
@@ -237,24 +329,31 @@ export function Legend({ series, mark = "bar" }: { series: SeriesSpec[]; mark?: 
 }
 
 /**
- * Tooltip body: values lead (strong), series names follow; each row keyed by a short line.
- * @param props - recharts tooltip props plus a value formatter.
+ * Tooltip body: values lead (strong), series names follow; each row keyed by its series' swatch.
+ * @param props - recharts tooltip props plus a value formatter and, for several series, their specs
+ *   (a textured bar's fill is a pattern reference, so the swatch comes from the series).
  * @returns the tooltip box, or null when nothing is hovered.
  */
-function ChartTooltip({ active, payload, label, formatValue }: TooltipContentProps & {
+function ChartTooltip({ active, payload, label, formatValue, series }: TooltipContentProps & {
+  series?: SeriesSpec[]
   formatValue: (value: number) => string
 }) {
   if (!active || !payload?.length) return null
   return (
     <div className="rounded-md border border-border bg-card px-2.5 py-1.5 text-xs shadow-sm">
       {label !== undefined && <div className="mb-1 text-muted-foreground">{label}</div>}
-      {payload.map((item) => (
-        <div key={String(item.dataKey ?? item.name)} className="flex items-center gap-2">
-          <span aria-hidden="true" className="inline-block h-0.5 w-3" style={{ background: item.color ?? item.fill }} />
-          <span className="font-semibold text-foreground tabular-nums">{formatValue(Number(item.value))}</span>
-          {payload.length > 1 && <span className="text-muted-foreground">{item.name}</span>}
-        </div>
-      ))}
+      {payload.map((item) => {
+        const matchingSeries = series?.find((candidate) => candidate.key === String(item.dataKey))
+        return (
+          <div key={String(item.dataKey ?? item.name)} className="flex items-center gap-2">
+            {matchingSeries
+              ? <SeriesSwatch color={matchingSeries.color} mark="bar" />
+              : <span aria-hidden="true" className="inline-block h-0.5 w-3" style={{ background: item.color ?? item.fill }} />}
+            <span className="font-semibold text-foreground tabular-nums">{formatValue(Number(item.value))}</span>
+            {payload.length > 1 && <span className="text-muted-foreground">{item.name}</span>}
+          </div>
+        )
+      })}
     </div>
   )
 }
@@ -331,7 +430,8 @@ export function Columns({ data, formatValue = (value) => formatNumber(value), ar
 }
 
 /**
- * Two series side by side per category, with a legend.
+ * Two series side by side per category, with a legend. A series whose palette role carries a texture
+ * draws textured bars with a solid outline, so the series differ in more than color.
  * @param props.data - one row per category: label plus one value per series key.
  * @param props.series - the two series.
  * @param props.formatValue - formats values (shares as percentages, counts as numbers).
@@ -357,12 +457,21 @@ export function GroupedBars({ data, series, formatValue, layout = "columns", lab
   const valueDomain: [number, number] = [0, ticks[ticks.length - 1]]
   const { ref, width } = useElementWidth<HTMLDivElement>()
   const axisWidth = categoryAxisWidth(labelWidth, width)
+  // useId's characters are not all valid inside url(#…), and two charts must not share a pattern id.
+  const patternPrefix = `texture-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`
+  const buildPatternId = (key: string) => `${patternPrefix}-${key.replace(/[^a-zA-Z0-9_-]/g, "_")}`
   return (
     <div ref={ref} role="img" aria-label={ariaLabel}>
       <Legend series={series} />
       <ResponsiveContainer width="100%" height={chartHeight}>
         <BarChart data={data} layout={isHorizontal ? "vertical" : "horizontal"} barGap={2} barCategoryGap={isHorizontal ? 6 : 8}
           margin={{ top: 4, right: 12, bottom: 4, left: 0 }}>
+          <defs>
+            {series.map((item) => {
+              const texture = findTexture(item.color)
+              return texture ? <TexturePattern key={item.key} id={buildPatternId(item.key)} color={item.color} texture={texture} /> : null
+            })}
+          </defs>
           <CartesianGrid horizontal={isHorizontal ? false : true} vertical={isHorizontal} stroke={VIZ.grid} />
           {isHorizontal ? (
             <>
@@ -379,12 +488,18 @@ export function GroupedBars({ data, series, formatValue, layout = "columns", lab
                 tickFormatter={(value) => formatValue(Number(value))} />
             </>
           )}
-          <Tooltip cursor={{ fill: VIZ.track, opacity: 0.4 }} content={(props) => <ChartTooltip {...props} formatValue={formatValue} />} />
-          {series.map((item) => (
-            <Bar key={item.key} dataKey={item.key} name={item.name} fill={item.color}
-              radius={isHorizontal ? [0, 4, 4, 0] : [4, 4, 0, 0]} maxBarSize={isHorizontal ? 12 : 16}
-              isAnimationActive={false} />
-          ))}
+          <Tooltip cursor={{ fill: VIZ.track, opacity: 0.4 }}
+            content={(props) => <ChartTooltip {...props} formatValue={formatValue} series={series} />} />
+          {series.map((item) => {
+            const isTextured = Boolean(findTexture(item.color))
+            return (
+              <Bar key={item.key} dataKey={item.key} name={item.name}
+                fill={isTextured ? `url(#${buildPatternId(item.key)})` : item.color}
+                stroke={isTextured ? item.color : undefined} strokeWidth={isTextured ? 1.5 : undefined}
+                radius={isHorizontal ? [0, 4, 4, 0] : [4, 4, 0, 0]} maxBarSize={isHorizontal ? 12 : 16}
+                isAnimationActive={false} />
+            )
+          })}
         </BarChart>
       </ResponsiveContainer>
     </div>
@@ -398,22 +513,25 @@ interface PricePoint {
 }
 
 /**
- * Draws a scatter point: an 8px dot with a surface ring, inside a transparent 24px hit area.
- * @param props - recharts shape props (cx, cy, fill).
+ * Draws a scatter point: an 8px circle or square with a surface ring, inside a transparent 24px hit area.
+ * @param props - recharts shape props (cx, cy, fill) and the marker shape of the point's series.
  * @returns the point group.
  */
-function ScatterPoint(props: { cx?: number; cy?: number; fill?: string }) {
-  const { cx = 0, cy = 0, fill } = props
+function ScatterPoint(props: { cx?: number; cy?: number; fill?: string; markerShape?: MarkerShape }) {
+  const { cx = 0, cy = 0, fill, markerShape = "circle" } = props
   return (
     <g>
       <circle cx={cx} cy={cy} r={12} fill="transparent" />
-      <circle cx={cx} cy={cy} r={4} fill={fill} stroke="var(--card)" strokeWidth={1.5} />
+      {markerShape === "square"
+        ? <rect x={cx - 4} y={cy - 4} width={8} height={8} rx={1} fill={fill} stroke={VIZ.surface} strokeWidth={1.5} />
+        : <circle cx={cx} cy={cy} r={4} fill={fill} stroke={VIZ.surface} strokeWidth={1.5} />}
     </g>
   )
 }
 
 /**
- * Predicted against actual price on log axes, one series per segment, with the y = x line.
+ * Predicted against actual price on log axes, one series per segment, with the y = x line. The second
+ * series draws squares, so the series differ in shape as well as color.
  * @param props.series - each segment's points with its name and color.
  * @param props.domain - shared axis range in billion VND.
  * @param props.ariaLabel - accessible name of the chart.
@@ -438,7 +556,7 @@ export function PriceScatter({ series, domain, ariaLabel }: {
           <YAxis type="number" dataKey="predicted" name="Giá dự đoán" scale="log" domain={domain} ticks={ticks}
             tick={AXIS_TICK} stroke={VIZ.axis} width={44} allowDataOverflow
             label={{ value: "Dự đoán", angle: -90, position: "insideLeft", fontSize: 12, fill: VIZ.ink }} />
-          <ReferenceLine segment={[{ x: domain[0], y: domain[0] }, { x: domain[1], y: domain[1] }]} stroke={VIZ.axis} />
+          <ReferenceLine segment={[{ x: domain[0], y: domain[0] }, { x: domain[1], y: domain[1] }]} stroke={VIZ.reference} />
           <Tooltip
             cursor={false}
             content={({ active, payload }) => {
@@ -457,8 +575,8 @@ export function PriceScatter({ series, domain, ariaLabel }: {
             }}
           />
           {series.map((item) => (
-            <Scatter key={item.key} name={item.name} data={item.points} fill={item.color} shape={<ScatterPoint />}
-              isAnimationActive={false} />
+            <Scatter key={item.key} name={item.name} data={item.points} fill={item.color}
+              shape={<ScatterPoint markerShape={findMarkerShape(item.color)} />} isAnimationActive={false} />
           ))}
         </ScatterChart>
       </ResponsiveContainer>
@@ -522,9 +640,9 @@ export function BoxPlot({ rows, unit, ariaLabel }: { rows: BoxRow[]; unit: strin
                 ) : (
                   <text x={labelWidth - 8} y={middle + 4} textAnchor="end" fontSize={12} fill={VIZ.ink}>{row.label}</text>
                 )}
-                <line x1={x(row.low)} x2={x(row.high)} y1={middle} y2={middle} stroke={VIZ.axis} strokeWidth={1.5} />
-                <line x1={x(row.low)} x2={x(row.low)} y1={middle - 5} y2={middle + 5} stroke={VIZ.axis} strokeWidth={1.5} />
-                <line x1={x(row.high)} x2={x(row.high)} y1={middle - 5} y2={middle + 5} stroke={VIZ.axis} strokeWidth={1.5} />
+                <line x1={x(row.low)} x2={x(row.high)} y1={middle} y2={middle} stroke={VIZ.reference} strokeWidth={1.5} />
+                <line x1={x(row.low)} x2={x(row.low)} y1={middle - 5} y2={middle + 5} stroke={VIZ.reference} strokeWidth={1.5} />
+                <line x1={x(row.high)} x2={x(row.high)} y1={middle - 5} y2={middle + 5} stroke={VIZ.reference} strokeWidth={1.5} />
                 <rect x={x(row.q1)} y={middle - 9} width={Math.max(2, x(row.q3) - x(row.q1))} height={18} rx={4}
                   fill={VIZ.track} stroke={VIZ.series1} strokeWidth={1.5} />
                 <line x1={x(row.median)} x2={x(row.median)} y1={middle - 9} y2={middle + 9} stroke={VIZ.series1} strokeWidth={2.5} />
@@ -543,12 +661,12 @@ export interface Segment {
   name: string
   value: number
   color: string
-  /** Text color inside the block: white on saturated fills, near-black on light ones. */
-  ink: "light" | "dark"
 }
 
 /**
- * A tall segmented bar: one whole split into parts, each share printed inside when it fits.
+ * A tall segmented bar: one whole split into parts, each share printed inside when it fits. Parts
+ * whose palette role carries a texture are textured like the legend; the share sits on a solid chip
+ * of the part's color, in the fill-label ink (globals.css: ≥ 4.5:1 on every fill in both themes).
  * @param props.segments - parts in drawing order.
  * @param props.label - accessible name of the bar.
  * @returns the bar.
@@ -563,11 +681,14 @@ export function SegmentedBar({ segments, label }: { segments: Segment[]; label: 
           <div
             key={segment.key}
             title={`${segment.name}: ${formatNumber(segment.value)} (${formatNumber(share * 100, 1)}%)`}
-            className={cn("flex min-w-0 items-center rounded-[4px] px-1.5 text-xs font-medium",
-              segment.ink === "light" ? "text-white" : "text-neutral-900")}
-            style={{ width: `${share * 100}%`, background: segment.color }}
+            className="flex min-w-0 items-center rounded-[4px] px-1 text-xs font-medium"
+            style={{ width: `${share * 100}%`, ...buildFilledBlockStyle(segment.color) }}
           >
-            {share >= 0.08 && <span className="truncate">{formatNumber(share * 100, 0)}%</span>}
+            {share >= 0.08 && (
+              <span className="truncate rounded-[2px] px-0.5" style={{ background: segment.color, color: VIZ.fillLabel }}>
+                {formatNumber(share * 100, 0)}%
+              </span>
+            )}
           </div>
         )
       })}

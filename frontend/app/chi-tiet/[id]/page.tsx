@@ -4,6 +4,8 @@ import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { Phone, RefreshCw } from 'lucide-react'
 import { useParams } from 'next/navigation'
+import { CompareToggle } from '@/components/compare-toggle'
+import { reportPageBottomBar } from '@/components/compare-tray'
 import { Header } from '@/components/header'
 import { Footer } from '@/components/footer'
 import { PropertyDetailBreadcrumb } from '@/components/property-detail/breadcrumb'
@@ -19,6 +21,7 @@ import { ContactForm } from '@/components/property-detail/contact-form'
 import { SimilarProperties } from '@/components/property-detail/similar-properties'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { toListingId } from '@/lib/compare-selection'
 import { sendInteraction } from '@/lib/feedback'
 import { formatPrice, formatPricePerM2 } from '@/lib/format'
 import { fetchJson, HttpError, isAbortError, type ApiEnvelope } from '@/lib/http'
@@ -160,9 +163,9 @@ export default function PropertyDetailPage() {
 
   if (!isLoading && !property && loadFailure === 'error') {
     return shell(
-      <main className="flex-1 container mx-auto px-4 py-16">
+      <main id="main-content" className="flex-1 container mx-auto px-4 py-16">
         <div className="mx-auto max-w-md text-center space-y-3">
-          <h2 className="text-2xl font-bold text-foreground">Không thể tải thông tin bất động sản</h2>
+          <h1 className="text-2xl font-bold text-foreground">Không thể tải thông tin bất động sản</h1>
           <p className="text-muted-foreground">Vui lòng thử lại sau.</p>
           <div className="mt-2 flex flex-wrap justify-center gap-2">
             <Button type="button" onClick={() => setRetryCount((count) => count + 1)}>
@@ -180,9 +183,9 @@ export default function PropertyDetailPage() {
 
   if (!isLoading && !property) {
     return shell(
-      <main className="flex-1 container mx-auto px-4 py-16">
+      <main id="main-content" className="flex-1 container mx-auto px-4 py-16">
         <div className="mx-auto max-w-md text-center space-y-3">
-          <h2 className="text-2xl font-bold text-foreground">Không tìm thấy bất động sản</h2>
+          <h1 className="text-2xl font-bold text-foreground">Không tìm thấy bất động sản</h1>
           <p className="text-muted-foreground">Tin đăng có thể đã hết hạn hoặc bị gỡ. Hãy quay lại danh sách để xem các lựa chọn khác.</p>
           <Button asChild className="mt-2">
             <Link href="/">Quay lại danh sách</Link>
@@ -193,14 +196,25 @@ export default function PropertyDetailPage() {
   }
 
   const pricePerM2 = property ? formatPricePerM2(property.price_range, property.area) : null
+  // The comparison keys listings by listing id, as the property cards do.
+  const compareListingId = property ? toListingId(property.listing_id ?? property.id) : null
 
   // The estimate, graph and similar listings need only the id from the URL, so they mount
   // (and start fetching) alongside the listing request instead of waiting for it. They sit
   // in fixed positions so they are not remounted when the listing arrives.
   return shell(
     <>
-      <main className="flex-1 container mx-auto px-4 py-6 pb-28 lg:pb-6">
-        {property ? <PropertyDetailBreadcrumb property={property} /> : <Skeleton className="h-5 w-40" />}
+      <main id="main-content" className="flex-1 container mx-auto px-4 py-6 pb-28 lg:pb-6">
+        <div className="flex min-h-9 items-center justify-between gap-3">
+          {property ? <PropertyDetailBreadcrumb property={property} /> : <Skeleton className="h-5 w-40" />}
+          {compareListingId !== null && property && (
+            <CompareToggle
+              appearance="button"
+              className="shrink-0"
+              listing={{ id: compareListingId, title: property.title || null, price: property.price_range ?? null }}
+            />
+          )}
+        </div>
 
         <div className="mt-4 grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
           <div className="min-w-0 space-y-6">
@@ -208,14 +222,6 @@ export default function PropertyDetailPage() {
               <>
                 <ImageGallery images={property.images} title={property.title} />
                 <PropertyHeader property={property} />
-                <QuickSpecsGrid property={property} />
-                <DescriptionSection description={property.description} />
-                <AmenitiesSection property={property} />
-                <LocationSection
-                  address={property.address}
-                  locationLink={property.location_link}
-                  latitudeLongitude={property.latitude_longitude}
-                />
               </>
             ) : (
               <>
@@ -223,11 +229,21 @@ export default function PropertyDetailPage() {
                 <Skeleton className="h-40 w-full rounded-xl" />
               </>
             )}
-            {propertyId && (
+            {propertyId && <PriceEstimateSection key={`price-estimate-${propertyId}`} propertyId={propertyId} />}
+            {property && (
               <>
-                <PriceEstimateSection key={`price-estimate-${propertyId}`} propertyId={propertyId} />
-                <KnowledgeGraphSection key={`knowledge-graph-${propertyId}`} propertyId={propertyId} />
+                <QuickSpecsGrid property={property} />
+                <DescriptionSection description={property.description} />
+                <AmenitiesSection property={property} />
               </>
+            )}
+            {propertyId && <KnowledgeGraphSection key={`knowledge-graph-${propertyId}`} propertyId={propertyId} />}
+            {property && (
+              <LocationSection
+                address={property.address}
+                locationLink={property.location_link}
+                latitudeLongitude={property.latitude_longitude}
+              />
             )}
           </div>
 
@@ -247,7 +263,10 @@ export default function PropertyDetailPage() {
 
       {/* Mobile: keep price and the contact action reachable while scrolling. */}
       {property && (
-        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-card/95 px-4 py-3 backdrop-blur lg:hidden">
+        <div
+          ref={reportPageBottomBar}
+          className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-card/95 px-4 py-3 backdrop-blur lg:hidden"
+        >
           <div className="flex items-center gap-3">
             <div className="min-w-0 flex-1">
               <p className="text-lg font-bold leading-tight text-price">{formatPrice(property.price_range)}</p>

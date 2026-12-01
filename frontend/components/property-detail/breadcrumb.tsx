@@ -13,16 +13,16 @@ export function PropertyDetailBreadcrumb({ property }: PropertyDetailBreadcrumbP
   const district = property.address?.split(',').slice(-2, -1)[0]?.trim()
 
   return (
-    <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-sm text-muted-foreground">
-      <Link href="/" className="flex items-center gap-1 font-medium hover:text-foreground transition-colors">
+    <nav aria-label="Đường dẫn trang" className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground">
+      <Link href="/" className="flex min-h-6 shrink-0 items-center gap-1 font-medium hover:text-foreground transition-colors">
         <ChevronLeft className="h-4 w-4 sm:hidden" />
         Tìm nhà
       </Link>
       {district && (
-        <span className="hidden sm:contents">
-          <ChevronRight className="h-4 w-4" />
-          <span className="text-foreground">{district}</span>
-        </span>
+        <>
+          <ChevronRight className="h-4 w-4 shrink-0" />
+          <span className="min-w-0 truncate text-foreground">{district}</span>
+        </>
       )}
     </nav>
   )

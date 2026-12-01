@@ -1,13 +1,16 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { ArrowDownRight, ArrowUpRight, Info, Minus } from 'lucide-react'
 import { DetailSection } from '@/components/property-detail/section'
 import { formatPrice } from '@/lib/format'
 import { fetchJson, readEnvelopeDetail, type ApiEnvelope } from '@/lib/http'
 
-type Verdict = 'below' | 'within' | 'above'
+/** How the asking price sits against the model's estimate range. */
+export type Verdict = 'below' | 'within' | 'above'
 
-interface PriceEstimate {
+/** The `data` of GET /api/properties/[id]/price-estimate when the status is "success"; prices in tỷ VNĐ. */
+export interface PriceEstimate {
   estimated_price: number
   lower_bound: number
   upper_bound: number
@@ -16,12 +19,19 @@ interface PriceEstimate {
   verdict: Verdict
 }
 
-const VERDICTS: Record<Verdict, { label: string; className: string }> = {
-  below: { label: 'Thấp hơn mức ước tính', className: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' },
-  within: { label: 'Sát mức ước tính', className: 'bg-sky-500/10 text-sky-600 dark:text-sky-400' },
-  above: { label: 'Cao hơn mức ước tính', className: 'bg-amber-500/10 text-amber-600 dark:text-amber-400' },
+/** Label, tint and icon of each verdict; shared with the comparison table so both say the same. */
+export const VERDICTS: Record<Verdict, { label: string; className: string; Icon: typeof Minus }> = {
+  below: { label: 'Thấp hơn mức ước tính', className: 'bg-success-soft text-success', Icon: ArrowDownRight },
+  within: { label: 'Sát mức ước tính', className: 'bg-secondary text-secondary-foreground', Icon: Minus },
+  above: { label: 'Cao hơn mức ước tính', className: 'bg-warning-soft text-warning', Icon: ArrowUpRight },
 }
 
+/**
+ * Tells buyers whether the asking price is fair, or calmly says why no estimate exists.
+ *
+ * @param props.propertyId - listing id from the URL; the estimate is fetched from it alone
+ * @returns the estimate section, an unavailable note, or null while loading or on failure
+ */
 export function PriceEstimateSection({ propertyId }: { propertyId: string }) {
   const [estimate, setEstimate] = useState<PriceEstimate | null>(null)
   const [unavailable, setUnavailable] = useState<string | null>(null)
@@ -49,7 +59,10 @@ export function PriceEstimateSection({ propertyId }: { propertyId: string }) {
     if (unavailable === null) return null
     return (
       <DetailSection title="Định giá AI">
-        <p className="text-sm text-muted-foreground">Chưa có định giá cho tin này.{unavailable ? ` ${unavailable}` : ''}</p>
+        <p className="flex items-start gap-2 rounded-lg bg-muted px-3 py-2.5 text-sm text-muted-foreground">
+          <Info className="mt-0.5 h-4 w-4 flex-shrink-0" aria-hidden="true" />
+          <span>Chưa có định giá cho tin này.{unavailable ? ` ${unavailable}` : ''}</span>
+        </p>
       </DetailSection>
     )
   }
@@ -59,20 +72,17 @@ export function PriceEstimateSection({ propertyId }: { propertyId: string }) {
 
   return (
     <DetailSection title="Định giá AI" description="So sánh giá rao với mức giá mô hình học máy ước tính cho khu vực này.">
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="space-y-2">
+        <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-base font-semibold ${verdict.className}`}>
+          <verdict.Icon className="h-4 w-4" aria-hidden="true" />
+          {verdict.label} ({diff})
+        </span>
         <div>
           <p className="text-sm text-muted-foreground">Giá ước tính</p>
-          <p className="text-2xl font-bold text-foreground">{formatPrice(estimate.estimated_price)}</p>
+          <p className="text-lg font-semibold text-foreground">{formatPrice(estimate.estimated_price)}</p>
           <p className="text-sm text-muted-foreground">
             Khoảng {formatPrice(estimate.lower_bound)} – {formatPrice(estimate.upper_bound)}
           </p>
-        </div>
-        <div>
-          <p className="text-sm text-muted-foreground">Giá rao</p>
-          <p className="text-2xl font-bold text-foreground">{formatPrice(estimate.asking_price)}</p>
-          <span className={`mt-1 inline-block rounded-full px-2.5 py-0.5 text-sm font-medium ${verdict.className}`}>
-            {verdict.label} ({diff})
-          </span>
         </div>
       </div>
       <p className="mt-4 text-xs text-muted-foreground">

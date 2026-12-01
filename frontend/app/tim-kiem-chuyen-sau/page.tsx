@@ -1,90 +1,65 @@
 "use client"
 
-import { useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { Header } from "@/components/header"
+import { FilterDrawer } from "@/components/filter-drawer"
 import { SidebarFilter } from "@/components/SidebarFilter"
 import { AIChat } from "@/components/ai-chat"
 import { AMENITIES } from "@/lib/amenities"
-import { cn } from "@/lib/utils"
+import { formatFilterSummary } from "@/lib/filter-summary"
+import { readSearchSession, writeSearchSession } from "@/lib/search-session"
+import { decodeSearchParams, filtersToFormSnapshot } from "@/lib/search-url"
 
+const CRITERIA_SESSION_KEY = "advisor-criteria"
+const FILTER_FORM_SESSION_KEY = "advisor-filter-form"
+const FILTER_TITLE_ID = "advisor-filter-title"
+const AMENITY_KEYS = AMENITIES.map(({ key }) => key)
+
+/**
+ * The AI advisor page: a criteria column beside the chat. The applied criteria are kept in
+ * sessionStorage so a visit to a listing and Back does not reset them. Opened from the listings page
+ * with a search in the URL (`?q=…&min_price=…`), it starts from that search: its filters become the
+ * criteria and its keyword waits, unsent, in the chat input.
+ *
+ * @returns the page.
+ */
 export default function AdvancedSearchPage() {
   // State lifting: track filters from SidebarFilter and pass to AIChat
-  const [currentFilters, setCurrentFilters] = useState<any>({})
+  const [currentFilters, setCurrentFilters] = useState<Record<string, unknown>>({})
   const [filtersOpen, setFiltersOpen] = useState(false)
+  // Saving waits for the restore, otherwise the empty first state would overwrite the saved one.
+  const [hasRestoredCriteria, setHasRestoredCriteria] = useState(false)
+  const [draftMessage, setDraftMessage] = useState("")
+  // Bumping this remounts the criteria form so it shows criteria that arrived with a link.
+  const [filterFormVersion, setFilterFormVersion] = useState(0)
 
-  const handleApplyFilters = (filters: any) => {
+  useEffect(() => {
+    const fromLink = decodeSearchParams(new URLSearchParams(window.location.search), AMENITY_KEYS)
+    if (fromLink.hasSearch) {
+      setCurrentFilters(fromLink.filters)
+      writeSearchSession(window.sessionStorage, FILTER_FORM_SESSION_KEY, filtersToFormSnapshot(fromLink.filters, AMENITY_KEYS))
+      setFilterFormVersion((version) => version + 1)
+      setDraftMessage(fromLink.query)
+      // Used once: a reload must not bring back criteria the buyer has since changed.
+      window.history.replaceState(null, "", window.location.pathname)
+    } else {
+      const saved = readSearchSession(window.sessionStorage, CRITERIA_SESSION_KEY)
+      if (saved) setCurrentFilters(saved)
+    }
+    setHasRestoredCriteria(true)
+  }, [])
+
+  useEffect(() => {
+    if (hasRestoredCriteria) writeSearchSession(window.sessionStorage, CRITERIA_SESSION_KEY, currentFilters)
+  }, [hasRestoredCriteria, currentFilters])
+
+  const handleApplyFilters = (filters: Record<string, unknown>) => {
     setCurrentFilters(filters)
   }
 
-  // Helper function to format filter summary in Vietnamese
-  const formatFilterSummary = (filters: any): string[] => {
-    const summary: string[] = []
+  const handleCloseFilters = useCallback(() => setFiltersOpen(false), [])
 
-    // Price range
-    if (filters.min_price || filters.max_price) {
-      const minPrice = filters.min_price || 0
-      const maxPrice = filters.max_price || "Không giới hạn"
-      summary.push(`Giá: ${minPrice.toLocaleString("vi-VN")} – ${maxPrice === 999999 ? "Không giới hạn" : maxPrice.toLocaleString("vi-VN")} tỷ`)
-    }
-
-    // Area range
-    if (filters.min_area || filters.max_area) {
-      const minArea = filters.min_area || 0
-      const maxArea = filters.max_area || "Không giới hạn"
-      summary.push(`Diện tích: ${minArea} – ${maxArea === 999999 ? "Không giới hạn" : maxArea} m²`)
-    }
-
-    // Bedrooms
-    if (filters.bedrooms && filters.bedrooms !== "0") {
-      summary.push(`${filters.bedrooms}+ phòng ngủ`)
-    }
-
-    // Bathrooms
-    if (filters.bathrooms && filters.bathrooms !== "0") {
-      summary.push(`${filters.bathrooms}+ phòng tắm`)
-    }
-
-    // District
-    if (filters.district && filters.district.trim() !== "") {
-      summary.push(`Khu vực: ${filters.district}`)
-    }
-
-    // Property type
-    if (filters.property_type && filters.property_type.trim() !== "") {
-      summary.push(`Loại BĐS: ${filters.property_type}`)
-    }
-
-    // Legal status
-    if (filters.legal_status && filters.legal_status.trim() !== "") {
-      summary.push(`Pháp lý: ${filters.legal_status}`)
-    }
-
-    // Furniture
-    if (filters.furniture && filters.furniture.trim() !== "") {
-      summary.push(`Nội thất: ${filters.furniture}`)
-    }
-
-    // House direction
-    if (filters.house_direction && filters.house_direction.trim() !== "") {
-      summary.push(`Hướng nhà: ${filters.house_direction}`)
-    }
-
-    // Balcony direction
-    if (filters.balcony_direction && filters.balcony_direction.trim() !== "") {
-      summary.push(`Hướng ban công: ${filters.balcony_direction}`)
-    }
-
-    // Amenities are applied as individual boolean flags named by their backend key.
-    const amenities = AMENITIES.filter(({ key }) => filters[key]).map(({ label }) => label)
-
-    if (amenities.length > 0) {
-      summary.push(`Tiện ích: ${amenities.join(", ")}`)
-    }
-
-    return summary
-  }
-
-  const filterSummary = formatFilterSummary(currentFilters)
+  const filterSummary = formatFilterSummary(currentFilters, AMENITIES)
 
   return (
     <div className="h-dvh overflow-hidden flex flex-col bg-background">
@@ -92,29 +67,27 @@ export default function AdvancedSearchPage() {
         <Header />
       </div>
 
-      <main className="flex-1 min-h-0 flex overflow-hidden">
+      <main id="main-content" className="flex-1 min-h-0 flex overflow-hidden">
         {/* Criteria panel: a drawer on mobile, a fixed-width column on desktop. */}
-        <aside
-          className={cn(
-            "lg:static lg:block lg:w-[340px] lg:shrink-0 lg:border-r lg:border-border lg:bg-transparent lg:p-4",
-            filtersOpen ? "fixed inset-0 z-50 bg-black/40" : "hidden",
-          )}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setFiltersOpen(false)
-          }}
+        <FilterDrawer
+          isOpen={filtersOpen}
+          onClose={handleCloseFilters}
+          titleId={FILTER_TITLE_ID}
+          desktopClassName="lg:static lg:w-[340px] lg:shrink-0 lg:border-r lg:border-border lg:p-4"
         >
-          <div className="absolute inset-y-0 left-0 w-[88%] max-w-sm p-3 lg:static lg:h-full lg:w-auto lg:max-w-none lg:p-0">
-            <SidebarFilter
-              onApplyFilters={handleApplyFilters}
-              onClose={() => setFiltersOpen(false)}
-              title="Tiêu chí tư vấn"
-              applyLabel="Áp dụng cho trợ lý"
-            />
-          </div>
-        </aside>
+          <SidebarFilter
+            key={filterFormVersion}
+            onApplyFilters={handleApplyFilters}
+            onClose={handleCloseFilters}
+            title="Tiêu chí tư vấn"
+            applyLabel="Áp dụng cho trợ lý"
+            titleId={FILTER_TITLE_ID}
+            persistenceKey={FILTER_FORM_SESSION_KEY}
+          />
+        </FilterDrawer>
 
         <section className="flex-1 min-w-0 h-full overflow-hidden">
-          <AIChat filters={currentFilters} criteria={filterSummary} onEditCriteria={() => setFiltersOpen(true)} />
+          <AIChat filters={currentFilters} criteria={filterSummary} onEditCriteria={() => setFiltersOpen(true)} draftMessage={draftMessage} />
         </section>
       </main>
     </div>

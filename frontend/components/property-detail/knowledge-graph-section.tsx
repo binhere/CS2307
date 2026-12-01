@@ -5,6 +5,8 @@ import type cytoscape from 'cytoscape'
 import { ExternalLink, Info, Loader2, Maximize2, Minus, Plus, RefreshCw, RotateCcw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { fetchJson, isAbortError, type ApiEnvelope } from '@/lib/http'
+import type { ResolvedTheme } from '@/lib/theme'
+import { useResolvedTheme } from '@/lib/use-theme'
 
 type GraphState = 'ready' | 'empty' | 'unavailable'
 type GraphNodeType = 'Listing' | 'RelatedListing' | 'Ward' | 'FormerAdminArea' | 'Street' | 'Amenity'
@@ -105,13 +107,186 @@ const AMENITY_LINK_PRIORITY = [
   'park', 'market', 'bus_stop', 'college_university',
 ]
 
-const NODE_COLORS: Record<GraphNodeType, string> = {
-  Listing: '#E03C31',
-  RelatedListing: '#f59e0b',
-  Ward: '#2563eb',
-  FormerAdminArea: '#7c3aed',
-  Street: '#0891b2',
-  Amenity: '#16a34a',
+/** Colours of the graph canvas for one theme; cytoscape draws on a canvas and cannot read CSS variables. */
+interface GraphPalette {
+  /** Canvas background, also behind edge labels and as the ring around nodes. */
+  canvas: string
+  nodes: Record<GraphNodeType, string>
+  /** Nodes of an unknown type. */
+  fallbackNode: string
+  nodeLabel: string
+  edge: string
+  edgeLabel: string
+  /** Related-listing edges and the selection outline. */
+  highlight: string
+}
+
+/**
+ * Graph colours per theme. The dark canvas is the dark card (#101a1c); every node colour and the
+ * label inks reach at least 6.4:1 on it and the edge 3.7:1, so the lighter -400 steps replace the
+ * light theme's -600 steps.
+ */
+const GRAPH_PALETTES: Record<ResolvedTheme, GraphPalette> = {
+  light: {
+    canvas: '#ffffff',
+    nodes: {
+      Listing: '#E03C31',
+      RelatedListing: '#f59e0b',
+      Ward: '#2563eb',
+      FormerAdminArea: '#7c3aed',
+      Street: '#0891b2',
+      Amenity: '#16a34a',
+    },
+    fallbackNode: '#64748b',
+    nodeLabel: '#0f172a',
+    edge: '#94a3b8',
+    edgeLabel: '#475569',
+    highlight: '#f59e0b',
+  },
+  dark: {
+    canvas: '#101a1c',
+    nodes: {
+      Listing: '#f87171',
+      RelatedListing: '#fbbf24',
+      Ward: '#60a5fa',
+      FormerAdminArea: '#a78bfa',
+      Street: '#22d3ee',
+      Amenity: '#4ade80',
+    },
+    fallbackNode: '#94a3b8',
+    nodeLabel: '#e2e8f0',
+    edge: '#64748b',
+    edgeLabel: '#cbd5e1',
+    highlight: '#fbbf24',
+  },
+}
+
+/**
+ * The cytoscape stylesheet of the graph in one theme's colours.
+ * @param palette - the theme's graph colours.
+ * @returns the stylesheet, for the cytoscape constructor or `cy.style()`.
+ */
+function buildGraphStyle(palette: GraphPalette): cytoscape.StylesheetJson {
+  return [
+    {
+      selector: 'node',
+      style: {
+        'background-color': palette.fallbackNode,
+        label: 'data(label)',
+        color: palette.nodeLabel,
+        'font-size': '11px',
+        'text-wrap': 'wrap',
+        'text-max-width': '108px',
+        'text-valign': 'bottom',
+        'text-margin-y': 8,
+        'min-zoomed-font-size': '8px',
+        'text-opacity': 1,
+        width: '34px',
+        height: '34px',
+        'border-width': '2px',
+        'border-color': palette.canvas,
+        'overlay-opacity': 0,
+      },
+    },
+    ...Object.entries(palette.nodes).map(([type, color]) => ({
+      selector: `node[type = "${type}"]`,
+      style: { 'background-color': color },
+    })),
+    {
+      selector: 'node[type = "Listing"]',
+      style: {
+        width: '58px',
+        height: '58px',
+        'font-size': '12px',
+        'font-weight': 'bold',
+        'text-max-width': '160px',
+      },
+    },
+    {
+      selector: 'node[related = "true"]',
+      style: {
+        shape: 'round-rectangle',
+        width: '46px',
+        height: '46px',
+        'font-size': '10px',
+        'text-max-width': '150px',
+        'border-style': 'dashed',
+      },
+    },
+    {
+      selector: '.labels-hidden',
+      style: { 'text-opacity': 0 },
+    },
+    {
+      selector: 'node.labels-hidden[type = "Listing"], node.labels-hidden[type = "RelatedListing"]',
+      style: { 'text-opacity': 1 },
+    },
+    {
+      selector: 'node.names-visible, node.full-labels',
+      style: { 'text-opacity': 1 },
+    },
+    {
+      selector: 'edge',
+      style: {
+        width: '1.5px',
+        'line-color': palette.edge,
+        'target-arrow-color': palette.edge,
+        'target-arrow-shape': 'triangle',
+        'curve-style': 'bezier',
+        label: '',
+        color: palette.edgeLabel,
+        'font-size': '9px',
+        'text-opacity': 0,
+        'text-background-color': palette.canvas,
+        'text-background-opacity': 0.85,
+        'text-background-padding': '2px',
+      },
+    },
+    {
+      selector: 'edge[type = "RELATED_LISTING"]',
+      style: {
+        'line-color': palette.highlight,
+        'target-arrow-color': palette.highlight,
+        'line-style': 'dashed',
+      },
+    },
+    {
+      selector: 'edge[type = "SHARED_RELATIONSHIP"]',
+      style: {
+        'line-color': palette.highlight,
+        'target-arrow-color': palette.highlight,
+        'target-arrow-shape': 'none',
+        'line-style': 'dotted',
+      },
+    },
+    {
+      selector: 'edge.edge-label-visible',
+      style: {
+        label: 'data(label)',
+        'text-opacity': 1,
+      },
+    },
+    {
+      selector: 'edge.edge-label-visible.labels-hidden',
+      style: { 'text-opacity': 1 },
+    },
+    {
+      selector: 'edge.full-labels',
+      style: {
+        label: 'data(label)',
+        'text-opacity': 1,
+      },
+    },
+    {
+      selector: ':selected',
+      style: {
+        'border-width': '4px',
+        'border-color': palette.highlight,
+        'line-color': palette.highlight,
+        'target-arrow-color': palette.highlight,
+      },
+    },
+  ]
 }
 
 const LABEL_MODE_OPTIONS: Array<{ value: LabelMode; label: string; title: string }> = [
@@ -155,6 +330,50 @@ function getEdgeLabel(edge: GraphEdge) {
   if (distance && duration) return `${distance} km · ${duration} phút`
   if (distance) return `${distance} km`
   return 'Gần'
+}
+
+/** One row of the "nearest amenity per category" list. */
+interface NearestAmenity {
+  category: string
+  categoryLabel: string
+  name: string
+  distanceKilometers: number
+  distanceText: string
+}
+
+const MAX_NEAREST_AMENITY_ROWS = 8
+
+/**
+ * Gives buyers a readable summary of the amenity edges the graph already holds, so they do not
+ * have to open the diagram to learn what is nearby.
+ *
+ * @param graph - the loaded property graph, or null before it arrives
+ * @returns the nearest amenity of each category, sorted by distance, at most 8 rows; empty when the graph has no amenity edges
+ */
+function getNearestAmenities(graph: PropertyGraph | null): NearestAmenity[] {
+  if (!graph || graph.state !== 'ready') return []
+  const amenityNodes = new Map(graph.nodes.filter((node) => node.type === 'Amenity').map((node) => [node.id, node]))
+  const nearestByCategory = new Map<string, NearestAmenity>()
+  for (const edge of graph.edges) {
+    if (edge.type !== 'NEAR_AMENITY') continue
+    const node = amenityNodes.get(edge.target)
+    if (!node) continue
+    const distance = edge.properties.driving_distance_km ?? edge.properties.straight_line_km
+    if (typeof distance !== 'number' || !Number.isFinite(distance)) continue
+    const category = String(node.properties.category || '')
+    const current = nearestByCategory.get(category)
+    if (current && current.distanceKilometers <= distance) continue
+    nearestByCategory.set(category, {
+      category,
+      categoryLabel: AMENITY_LABELS[category] || 'Tiện ích',
+      name: truncateLabel(node.label, 48),
+      distanceKilometers: distance,
+      distanceText: getEdgeLabel(edge),
+    })
+  }
+  return [...nearestByCategory.values()]
+    .sort((first, second) => first.distanceKilometers - second.distanceKilometers)
+    .slice(0, MAX_NEAREST_AMENITY_ROWS)
 }
 
 function truncateLabel(value: unknown, maxLength: number) {
@@ -286,6 +505,17 @@ export function KnowledgeGraphSection({ propertyId }: KnowledgeGraphSectionProps
   const [relatedError, setRelatedError] = useState<string | null>(null)
   const [zoomLevel, setZoomLevel] = useState(1)
   const [labelMode, setLabelMode] = useState<LabelMode>('clean')
+  // Closed by default: the graph is mounted only when open so its layout measures a visible box.
+  const [isGraphOpen, setIsGraphOpen] = useState(false)
+  const palette = GRAPH_PALETTES[useResolvedTheme()]
+  // Read when the graph is built, so a theme change restyles the graph instead of rebuilding it
+  // (a rebuild would rerun the layout and drop the selection).
+  const paletteRef = useRef(palette)
+
+  useEffect(() => {
+    paletteRef.current = palette
+    cyRef.current?.style(buildGraphStyle(palette))
+  }, [palette])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -407,6 +637,8 @@ export function KnowledgeGraphSection({ propertyId }: KnowledgeGraphSectionProps
 
   const visibleNodeIds = useMemo(() => new Set(visibleNodes.map((node) => node.id)), [visibleNodes])
 
+  const nearestAmenities = useMemo(() => getNearestAmenities(graph), [graph])
+
   const loadRelatedProperties = async () => {
     if (showRelated) {
       setShowRelated(false)
@@ -426,7 +658,7 @@ export function KnowledgeGraphSection({ propertyId }: KnowledgeGraphSectionProps
       const payload = await fetchJson<ApiEnvelope<{ results?: RelatedProperty[] }>>(
         `/api/properties/${encodeURIComponent(propertyId)}/similar?limit=5`,
         { signal: controller.signal, cache: 'no-store' },
-        'Không thể tải BĐS liên quan',
+        'Không thể tải bất động sản liên quan',
       )
       const fetchedResults = payload?.data?.results
       const results = Array.isArray(fetchedResults) ? fetchedResults : []
@@ -435,7 +667,7 @@ export function KnowledgeGraphSection({ propertyId }: KnowledgeGraphSectionProps
       setShowRelated(true)
     } catch (requestError: unknown) {
       if (isAbortError(requestError)) return
-      setRelatedError(requestError instanceof Error ? requestError.message : 'Không thể tải BĐS liên quan')
+      setRelatedError(requestError instanceof Error ? requestError.message : 'Không thể tải bất động sản liên quan')
     } finally {
       if (!controller.signal.aborted) setRelatedLoading(false)
     }
@@ -485,126 +717,7 @@ export function KnowledgeGraphSection({ propertyId }: KnowledgeGraphSectionProps
       instance = cytoscapeFactory({
         container: graphContainerRef.current,
         elements,
-        style: [
-          {
-            selector: 'node',
-            style: {
-              'background-color': '#64748b',
-              label: 'data(label)',
-              color: '#0f172a',
-              'font-size': '11px',
-              'text-wrap': 'wrap',
-              'text-max-width': '108px',
-              'text-valign': 'bottom',
-              'text-margin-y': 8,
-              'min-zoomed-font-size': '8px',
-              'text-opacity': 1,
-              width: '34px',
-              height: '34px',
-              'border-width': '2px',
-              'border-color': '#ffffff',
-              'overlay-opacity': 0,
-            },
-          },
-          ...Object.entries(NODE_COLORS).map(([type, color]) => ({
-            selector: `node[type = "${type}"]`,
-            style: { 'background-color': color },
-          })),
-          {
-            selector: 'node[type = "Listing"]',
-            style: {
-              width: '58px',
-              height: '58px',
-              'font-size': '12px',
-              'font-weight': 'bold',
-              'text-max-width': '160px',
-            },
-          },
-          {
-            selector: 'node[related = "true"]',
-            style: {
-              shape: 'round-rectangle',
-              width: '46px',
-              height: '46px',
-              'font-size': '10px',
-              'text-max-width': '150px',
-              'border-style': 'dashed',
-            },
-          },
-          {
-            selector: '.labels-hidden',
-            style: { 'text-opacity': 0 },
-          },
-          {
-            selector: 'node.labels-hidden[type = "Listing"], node.labels-hidden[type = "RelatedListing"]',
-            style: { 'text-opacity': 1 },
-          },
-          {
-            selector: 'node.names-visible, node.full-labels',
-            style: { 'text-opacity': 1 },
-          },
-          {
-            selector: 'edge',
-            style: {
-              width: '1.5px',
-              'line-color': '#94a3b8',
-              'target-arrow-color': '#94a3b8',
-              'target-arrow-shape': 'triangle',
-              'curve-style': 'bezier',
-              label: '',
-              color: '#475569',
-              'font-size': '9px',
-              'text-opacity': 0,
-              'text-background-color': '#ffffff',
-              'text-background-opacity': 0.85,
-              'text-background-padding': '2px',
-            },
-          },
-          {
-            selector: 'edge[type = "RELATED_LISTING"]',
-            style: {
-              'line-color': '#f59e0b',
-              'target-arrow-color': '#f59e0b',
-              'line-style': 'dashed',
-            },
-          },
-          {
-            selector: 'edge[type = "SHARED_RELATIONSHIP"]',
-            style: {
-              'line-color': '#f59e0b',
-              'target-arrow-color': '#f59e0b',
-              'target-arrow-shape': 'none',
-              'line-style': 'dotted',
-            },
-          },
-          {
-            selector: 'edge.edge-label-visible',
-            style: {
-              label: 'data(label)',
-              'text-opacity': 1,
-            },
-          },
-          {
-            selector: 'edge.edge-label-visible.labels-hidden',
-            style: { 'text-opacity': 1 },
-          },
-          {
-            selector: 'edge.full-labels',
-            style: {
-              label: 'data(label)',
-              'text-opacity': 1,
-            },
-          },
-          {
-            selector: ':selected',
-            style: {
-              'border-width': '4px',
-              'border-color': '#f59e0b',
-              'line-color': '#f59e0b',
-              'target-arrow-color': '#f59e0b',
-            },
-          },
-        ],
+        style: buildGraphStyle(paletteRef.current),
         layout: { name: 'cose', animate: false, padding: 36 },
         minZoom: 0.35,
         maxZoom: 2.5,
@@ -661,7 +774,7 @@ export function KnowledgeGraphSection({ propertyId }: KnowledgeGraphSectionProps
       instance?.destroy()
       if (cyRef.current === instance) cyRef.current = null
     }
-  }, [graph, labelMode, visibleEdges, visibleNodeIds, visibleNodes])
+  }, [graph, isGraphOpen, labelMode, visibleEdges, visibleNodeIds, visibleNodes])
 
   const resetGraph = () => {
     cyRef.current?.layout({ name: 'cose', animate: false, padding: 36 }).run()
@@ -679,13 +792,13 @@ export function KnowledgeGraphSection({ propertyId }: KnowledgeGraphSectionProps
       <div className="flex flex-col gap-3 xl:flex-row xl:items-start xl:justify-between">
         <div>
           <h2 id="knowledge-graph-title" className="text-lg font-bold text-foreground">
-            Bản đồ liên kết khu vực
+            Tiện ích xung quanh
           </h2>
           <p className="text-sm text-muted-foreground">
             Khám phá các địa điểm và tiện ích liên kết với bất động sản này.
           </p>
         </div>
-        {graph?.state === 'ready' && (
+        {graph?.state === 'ready' && isGraphOpen && (
           <div className="flex flex-wrap items-center gap-2">
             <Button type="button" variant="outline" size="sm" onClick={() => void loadRelatedProperties()} disabled={relatedLoading}>
               {relatedLoading ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <ExternalLink className="h-4 w-4 mr-1.5" />}
@@ -739,8 +852,8 @@ export function KnowledgeGraphSection({ propertyId }: KnowledgeGraphSectionProps
       )}
 
       {!loading && error && (
-        <div className="rounded-lg border border-red-200 bg-red-50 p-6 text-center dark:border-red-900 dark:bg-red-950/30">
-          <p className="text-sm text-red-700 dark:text-red-300">{error}</p>
+        <div className="rounded-lg border border-destructive/30 bg-destructive-soft p-6 text-center">
+          <p className="text-sm text-destructive">{error}</p>
           <Button type="button" variant="outline" size="sm" className="mt-4" onClick={() => setRetryKey((key) => key + 1)}>
             <RefreshCw className="h-4 w-4 mr-1.5" />
             Thử lại
@@ -767,6 +880,34 @@ export function KnowledgeGraphSection({ propertyId }: KnowledgeGraphSectionProps
 
       {!loading && !error && graph?.state === 'ready' && (
         <>
+          {nearestAmenities.length > 0 && (
+            <div>
+              <h3 className="text-sm font-semibold text-foreground">Tiện ích gần nhất theo loại</h3>
+              <ul className="mt-2 max-w-2xl divide-y divide-border text-sm">
+                {nearestAmenities.map((row) => (
+                  <li key={row.category} className="grid grid-cols-[7rem_minmax(0,1fr)_auto] items-baseline gap-x-3 py-2">
+                    <span className="text-muted-foreground">{row.categoryLabel}</span>
+                    <span className="truncate text-foreground" title={row.name}>{row.name}</span>
+                    <span className="tabular-nums font-medium text-foreground">{row.distanceText}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-expanded={isGraphOpen}
+            aria-controls="knowledge-graph-panel"
+            onClick={() => setIsGraphOpen((isOpen) => !isOpen)}
+          >
+            {isGraphOpen ? 'Ẩn knowledge graph' : 'Xem knowledge graph'}
+          </Button>
+
+          {isGraphOpen && (
+          <div id="knowledge-graph-panel" className="space-y-4">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-medium text-muted-foreground">Lọc tiện ích:</span>
             {graph.amenity_categories.map((category) => {
@@ -779,7 +920,7 @@ export function KnowledgeGraphSection({ propertyId }: KnowledgeGraphSectionProps
                   onClick={() => toggleCategory(category)}
                   className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
                     active
-                      ? 'border-green-600 bg-green-50 text-green-700 dark:bg-green-950/30 dark:text-green-300'
+                      ? 'border-primary bg-secondary text-secondary-foreground'
                       : 'border-border bg-background text-muted-foreground'
                   }`}
                 >
@@ -812,14 +953,16 @@ export function KnowledgeGraphSection({ propertyId }: KnowledgeGraphSectionProps
             </div>
           </div>
 
-          {relatedError && <p className="text-sm text-red-600">{relatedError}</p>}
+          {relatedError && <p className="text-sm text-destructive">{relatedError}</p>}
           {showRelated && relatedLoaded && relatedProperties.length === 0 && (
             <p className="text-sm text-muted-foreground">Chưa tìm thấy bất động sản liên quan.</p>
           )}
 
           <div
             ref={graphContainerRef}
-            className="h-[400px] sm:h-[480px] w-full rounded-lg border border-border bg-white"
+            className="h-[400px] sm:h-[480px] w-full rounded-lg border border-border"
+            // The canvas colour is also the node ring and the edge-label backing, so it comes from the palette.
+            style={{ backgroundColor: palette.canvas }}
             role="img"
             aria-label="Knowledge graph của bất động sản"
           />
@@ -827,12 +970,12 @@ export function KnowledgeGraphSection({ propertyId }: KnowledgeGraphSectionProps
           <div className="flex flex-wrap gap-x-4 gap-y-2 text-xs text-muted-foreground">
             {(Object.keys(TYPE_LABELS) as GraphNodeType[]).map((type) => (
               <span key={type} className="flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: NODE_COLORS[type] }} />
+                <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: palette.nodes[type] }} />
                 {TYPE_LABELS[type]}
               </span>
             ))}
             <span className="flex items-center gap-1.5">
-              <span className="w-5 border-t-2 border-dotted border-amber-500" />
+              <span className="w-5 border-t-2 border-dotted border-warning" />
               Quan hệ chung
             </span>
           </div>
@@ -864,6 +1007,8 @@ export function KnowledgeGraphSection({ propertyId }: KnowledgeGraphSectionProps
                 ))}
               </dl>
             </div>
+          )}
+          </div>
           )}
         </>
       )}

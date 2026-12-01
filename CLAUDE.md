@@ -86,6 +86,9 @@ images are built automatically but deployed only by hand (`deploy/README.md` exp
   answer with `credential_error_response`. A chat step never hides a failure behind a canned reply: it raises
   `ChatModelError` (502), shown in red in the chat with the step and the provider's own message (keys masked);
   any other exception reaches the client as its class name only.
+- The AI settings page lists the models a user's key can use live (`POST /v1/llm/models` asks the
+  provider's `GET /models`, `src/services/llm/model_catalog.py` drops embedding, speech and image models).
+  Model names change every few months: never hard-code a model list.
 - **Listings come only from users** (the `/dang-tin` form and zip uploads); the catalog seed still exists
   but is no longer the data source. After a listing is saved the server embeds it, finds its coordinates
   when missing (`scheduled_geocoding.py`) and enriches it (`src/services/listing_enrichment/`): its 5

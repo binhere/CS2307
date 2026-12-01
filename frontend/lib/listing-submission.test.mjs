@@ -38,6 +38,18 @@ test("a location picked on the map is written into the JSON without losing other
   assert.equal(submission.coordinatesFromMetadata('{"latitude": "10.7"}'), null)
 })
 
+test("a labelled optional field is written into the JSON, overwritten or removed", () => {
+  const set = submission.withMetadataValue("", "bedroom_count", 2)
+  assert.deepEqual(JSON.parse(set), { bedroom_count: 2 })
+  const overwritten = submission.withMetadataValue('{"bedroom_count": 2, "street": "A"}', "bedroom_count", 3)
+  assert.deepEqual(JSON.parse(overwritten), { bedroom_count: 3, street: "A" })
+  assert.deepEqual(JSON.parse(submission.withMetadataValue(overwritten, "street", "")), { bedroom_count: 3 })
+  assert.deepEqual(JSON.parse(submission.withMetadataValue(overwritten, "street", null)), { bedroom_count: 3 })
+  assert.deepEqual(JSON.parse(submission.withMetadataValue(overwritten, "street", undefined)), { bedroom_count: 3 })
+  assert.equal(submission.withMetadataValue('{"project": "P"}', "project", ""), "")
+  assert.equal(submission.withMetadataValue("{bad", "project", "P"), null)
+})
+
 test("photos shrink to fit and are never enlarged", () => {
   assert.deepEqual(fitWithin(4032, 3024, 1280), { width: 1280, height: 960 })
   assert.deepEqual(fitWithin(3024, 4032, 480), { width: 360, height: 480 })

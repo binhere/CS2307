@@ -46,11 +46,12 @@ def run_and_serve(run_id: int) -> None:
 
 
 @router.get("/price/runs", summary="History of price model training runs")
-async def view_price_model_runs(limit: int = Query(30, ge=1, le=100)):
-    """List the latest training runs.
+async def view_price_model_runs(limit: int = Query(30, ge=1, le=100), user: dict = Depends(get_current_user)):
+    """List the latest training runs to a signed-in user (the data dashboard needs a sign-in).
 
     Args:
         limit: How many runs, newest first.
+        user: The signed-in caller; without a valid token the dependency answers 401.
 
     Returns:
         dict | JSONResponse: Envelope whose data is {"runs": [{id, trigger, requested_by_name,

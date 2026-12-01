@@ -35,7 +35,7 @@ export function formatDate(dateString?: string | null): string | null {
 
 // The dataset stores tiers as e.g. "Tin VIP Kim Cương", so match on the tier name.
 export function getListingBadge(listingType?: string | null) {
-  if (listingType?.includes("VIP Kim Cương")) return { className: "bg-price text-white", text: "VIP Kim Cương" }
-  if (listingType?.includes("VIP Vàng")) return { className: "bg-amber-500 text-white", text: "VIP Vàng" }
+  if (listingType?.includes("VIP Kim Cương")) return { className: "bg-price text-background", text: "VIP Kim Cương" }
+  if (listingType?.includes("VIP Vàng")) return { className: "bg-warning-soft text-warning", text: "VIP Vàng" }
   return null
 }

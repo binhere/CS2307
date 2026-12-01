@@ -1,4 +1,4 @@
-"""Endpoints that let the settings page list providers and verify a user's own API key."""
+"""Endpoints that let the settings page list providers and models and verify a user's own API key."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from src.services.llm.credentials import (
     credentials_from_headers,
     provider_catalog,
 )
+from src.services.llm.model_catalog import list_chat_models
 
 router = APIRouter()
 
@@ -38,6 +39,38 @@ async def list_providers():
         dict: API envelope whose data is {"providers": [...], "allow_custom_base_url": bool}.
     """
     return {"data": provider_catalog(), "errors": [], "status": "success"}
+
+
+@router.post("/models", summary="List the chat models the key in the X-LLM-* headers can use")
+async def list_models(request: Request):
+    """Ask the caller's provider which chat models their key can use, for the settings page's model list.
+
+    Args:
+        request: Carries X-LLM-Provider, X-LLM-Api-Key and, for the custom provider, X-LLM-Base-Url.
+            The key is used for this call only and never logged.
+
+    Returns:
+        dict | JSONResponse: 200 {"provider", "models": [ids]}; 400 with an LLM_* error code when
+        the key is missing or refused or the provider cannot be reached.
+    """
+    try:
+        credentials = credentials_from_headers(request.headers)
+        if credentials is None:
+            raise LlmCredentialError("LLM_KEY_REQUIRED", "Chưa nhập API key.")
+        try:
+            models = await list_chat_models(credentials)
+        except Exception as error:  # noqa: BLE001 - translated into a user-facing code below
+            translated = credential_error_from_exception(error)
+            if translated is not None and translated.code == "LLM_KEY_INVALID":
+                # No model is involved yet: the shared message's "quyền dùng model này" would mislead.
+                raise LlmCredentialError("LLM_KEY_INVALID", "API key không hợp lệ.") from error
+            if translated is not None:
+                raise translated from error
+            logger.warning("Listing models failed for provider {}: {}", credentials.provider, type(error).__name__)
+            raise LlmCredentialError("LLM_PROVIDER_ERROR", "Không tải được danh sách model từ nhà cung cấp.") from error
+    except LlmCredentialError as error:
+        return credential_error_response(error)
+    return {"data": {"provider": credentials.provider, "models": models}, "errors": [], "status": "success"}
 
 
 @router.post("/check", summary="Verify the API key sent in the X-LLM-* headers")

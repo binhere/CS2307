@@ -37,7 +37,7 @@ export function DescriptionSection({ description }: DescriptionSectionProps) {
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
-          className="mt-3 flex items-center gap-1 text-sm font-medium text-primary hover:underline"
+          className="mt-3 flex min-h-6 items-center gap-1 text-sm font-medium text-primary hover:underline"
         >
           {expanded ? 'Thu gọn' : 'Xem thêm'}
           <ChevronDown className={cn('h-4 w-4 transition-transform', expanded && 'rotate-180')} />

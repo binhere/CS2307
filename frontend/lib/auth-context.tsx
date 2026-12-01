@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useState } from "react"
 import { extractError } from "./http"
+import { classifySessionCheck } from "./auth-session"
 
 export interface AuthUser {
   id: number
@@ -41,7 +42,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [token, setToken] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
 
-  // Restore session from a stored token on first mount.
+  // Restore the session from a stored token on first mount. Only a 401 ends it: an aborted check
+  // (React's development double mount, a page left early), a network error or a 5xx used to sign
+  // people out although their token was still valid.
   useEffect(() => {
     const stored = getStoredToken()
     if (!stored) {
@@ -49,18 +52,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return
     }
     setToken(stored)
-    fetch("/api/auth/me", { headers: { Authorization: `Bearer ${stored}` } })
-      .then(async (res) => {
-        if (!res.ok) throw new Error("invalid session")
-        const data = await res.json()
-        setUser(data.data as AuthUser)
+    const controller = new AbortController()
+    fetch("/api/auth/me", { headers: { Authorization: `Bearer ${stored}` }, signal: controller.signal })
+      .then(async (response) => {
+        const outcome = classifySessionCheck(response.status)
+        if (outcome === "signed-in") {
+          const body = await response.json()
+          setUser(body.data as AuthUser)
+        } else if (outcome === "rejected") {
+          window.localStorage.removeItem(TOKEN_KEY)
+          setToken(null)
+          setUser(null)
+        }
       })
       .catch(() => {
-        window.localStorage.removeItem(TOKEN_KEY)
-        setToken(null)
-        setUser(null)
+        // Aborted or unreachable: the token may still be valid, so the next page load checks again.
       })
-      .finally(() => setLoading(false))
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false)
+      })
+    return () => controller.abort()
   }, [])
 
   const applyAuth = useCallback((accessToken: string, authUser: AuthUser) => {

@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useMemo } from "react"
+import { useEffect, useState, useMemo } from "react"
 import { Minus, Plus, Search, SlidersHorizontal, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/accordion"
 import { AMENITIES } from "@/lib/amenities"
 import { cn } from "@/lib/utils"
+import { readSearchSession, writeSearchSession } from "@/lib/search-session"
 
 const WARDS = [
   "Phường An Đông", "Phường An Hội Đông", "Phường An Hội Tây", "Phường An Khánh", "Phường An Lạc", "Phường An Nhơn", "Phường An Phú Đông", "Phường Bàn Cờ", "Phường Bảy Hiền", "Phường Bến Thành", "Phường Bình Dương", "Phường Bình Đông", "Phường Bình Hòa", "Phường Bình Hưng Hòa", "Phường Bình Lợi Trung", "Phường Bình Phú", "Phường Bình Quới", "Phường Bình Tân", "Phường Bình Tây", "Phường Bình Thạnh", "Phường Bình Thới", "Phường Bình Tiên", "Phường Bình Trị Đông", "Phường Bình Trưng", "Phường Cát Lái", "Phường Cầu Kiệu", "Phường Cầu Ông Lãnh", "Phường Chánh Hiệp", "Phường Chánh Hưng", "Phường Chánh Phú Hòa", "Phường Chợ Lớn", "Phường Chợ Quán", "Phường Diên Hồng", "Phường Dĩ An", "Phường Đông Hòa", "Phường Đông Hưng Thuận", "Phường Đức Nhuận", "Phường Gia Định", "Phường Gò Vấp", "Phường Hạnh Thông", "Phường Hiệp Bình", "Phường Hòa Bình", "Phường Hòa Hưng", "Phường Khánh Hội", "Phường Linh Xuân", "Phường Long Bình", "Phường Long Hương", "Phường Long Nguyên", "Phường Long Phước", "Phường Long Trường", "Phường Minh Phụng", "Phường Nhiêu Lộc", "Phường Phú Định", "Phường Phú Lâm", "Phường Phú Lợi", "Phường Phú Nhuận", "Phường Phú Thạnh", "Phường Phú Thọ", "Phường Phú Thọ Hòa", "Phường Phú Thuận", "Phường Phước Long", "Phường Phước Thắng", "Phường Rạch Dừa", "Phường Sài Gòn", "Phường Tam Bình", "Phường Tam Thắng", "Phường Tân Bình", "Phường Tân Định", "Phường Tân Đông Hiệp", "Phường Tân Hòa", "Phường Tân Hưng", "Phường Tân Mỹ", "Phường Tân Phú", "Phường Tân Sơn", "Phường Tân Sơn Hòa", "Phường Tân Sơn Nhất", "Phường Tân Sơn Nhì", "Phường Tân Tạo", "Phường Tân Thới Hiệp", "Phường Tân Thuận", "Phường Tăng Nhơn Phú", "Phường Tây Thạnh", "Phường Thạnh Mỹ Tây", "Phường Thới An", "Phường Thới Hòa", "Phường Thông Tây Hội", "Phường Thủ Dầu Một", "Phường Thủ Đức", "Phường Thuận Giao", "Phường Trung Mỹ Tây", "Phường Vĩnh Hội", "Phường Vũng Tàu", "Phường Vườn Lài", "Phường Xóm Chiếu", "Phường Xuân Hòa",
@@ -63,10 +64,69 @@ const DIRECTION_CHIPS = toChipOptions(DIRECTIONS)
 const AMENITY_CHIPS: ChipOption[] = AMENITIES.map(({ key, label }) => ({ value: key, label }))
 
 interface AdvancedFilterProps {
-  onApplyFilters: (filters: any) => void
+  onApplyFilters: (filters: Record<string, unknown>) => void
   onClose?: () => void
   title?: string
   applyLabel?: string
+  /** Id for the title heading, so a surrounding dialog can name itself after it. */
+  titleId?: string
+  /** sessionStorage key under which the form's selections are kept across page visits; omit to keep nothing. */
+  persistenceKey?: string
+}
+
+/** Every selection of the filter form, as saved to sessionStorage. */
+interface FilterFormSnapshot {
+  selectedWards: string[]
+  minPrice: string
+  maxPrice: string
+  minArea: string
+  maxArea: string
+  selectedBedrooms: string
+  selectedBathrooms: string
+  propertyType: string
+  selectedLegalStatus: string[]
+  selectedFurniture: string[]
+  selectedHouseDirection: string[]
+  selectedBalconyDirection: string[]
+  selectedAmenities: string[]
+}
+
+/** The form with nothing selected, used for reset. */
+const EMPTY_SNAPSHOT: FilterFormSnapshot = {
+  selectedWards: [],
+  minPrice: "",
+  maxPrice: "",
+  minArea: "",
+  maxArea: "",
+  selectedBedrooms: "",
+  selectedBathrooms: "",
+  propertyType: "Tất cả",
+  selectedLegalStatus: [],
+  selectedFurniture: [],
+  selectedHouseDirection: [],
+  selectedBalconyDirection: [],
+  selectedAmenities: [],
+}
+
+/**
+ * Reads a saved form snapshot defensively, so stale or edited storage cannot crash the form.
+ *
+ * @param stored - the parsed storage value, or null
+ * @returns a full snapshot; every field that is missing or has the wrong type falls back to empty
+ */
+function normalizeSnapshot(stored: Record<string, unknown> | null): FilterFormSnapshot {
+  const snapshot = { ...EMPTY_SNAPSHOT }
+  if (!stored) return snapshot
+  for (const key of Object.keys(EMPTY_SNAPSHOT) as (keyof FilterFormSnapshot)[]) {
+    const value = stored[key]
+    const isListField = Array.isArray(EMPTY_SNAPSHOT[key])
+    if (isListField && Array.isArray(value) && value.every((entry) => typeof entry === "string")) {
+      ;(snapshot[key] as string[]) = value
+    } else if (!isListField && typeof value === "string") {
+      ;(snapshot[key] as string) = value
+    }
+  }
+  return snapshot
 }
 
 function Chip({
@@ -161,11 +221,24 @@ function toggleItem(list: string[], item: string) {
   return list.includes(item) ? list.filter((i) => i !== item) : [...list, item]
 }
 
+/**
+ * The listing filter form: type, price, area, rooms, wards and chip groups.
+ *
+ * @param props.onApplyFilters - receives the filters object for the listings API (empty on reset).
+ * @param props.onClose - closes the surrounding drawer after applying; shows a close button when given.
+ * @param props.title - heading text.
+ * @param props.applyLabel - submit button text.
+ * @param props.titleId - id put on the heading for aria-labelledby.
+ * @param props.persistenceKey - sessionStorage key for the form's selections; restored on mount, saved on apply and reset.
+ * @returns the filter form.
+ */
 export function AdvancedFilter({
   onApplyFilters,
   onClose,
   title = "Bộ lọc",
   applyLabel = "Xem kết quả",
+  titleId,
+  persistenceKey,
 }: AdvancedFilterProps) {
   const [wardSearch, setWardSearch] = useState("")
   const [selectedWards, setSelectedWards] = useState<string[]>([])
@@ -181,6 +254,31 @@ export function AdvancedFilter({
   const [selectedHouseDirection, setSelectedHouseDirection] = useState<string[]>([])
   const [selectedBalconyDirection, setSelectedBalconyDirection] = useState<string[]>([])
   const [selectedAmenities, setSelectedAmenities] = useState<string[]>([])
+
+  // Restored after mount (not in the initial state) so server and client markup match.
+  useEffect(() => {
+    if (!persistenceKey) return
+    const stored = readSearchSession(window.sessionStorage, persistenceKey)
+    if (!stored) return
+    const snapshot = normalizeSnapshot(stored)
+    setSelectedWards(snapshot.selectedWards)
+    setMinPrice(snapshot.minPrice)
+    setMaxPrice(snapshot.maxPrice)
+    setMinArea(snapshot.minArea)
+    setMaxArea(snapshot.maxArea)
+    setSelectedBedrooms(snapshot.selectedBedrooms)
+    setSelectedBathrooms(snapshot.selectedBathrooms)
+    setPropertyType(snapshot.propertyType)
+    setSelectedLegalStatus(snapshot.selectedLegalStatus)
+    setSelectedFurniture(snapshot.selectedFurniture)
+    setSelectedHouseDirection(snapshot.selectedHouseDirection)
+    setSelectedBalconyDirection(snapshot.selectedBalconyDirection)
+    setSelectedAmenities(snapshot.selectedAmenities)
+  }, [persistenceKey])
+
+  const saveSnapshot = (snapshot: FilterFormSnapshot) => {
+    if (persistenceKey) writeSearchSession(window.sessionStorage, persistenceKey, { ...snapshot })
+  }
 
   const filteredWards = useMemo(() => {
     if (!wardSearch) return WARDS
@@ -202,7 +300,7 @@ export function AdvancedFilter({
   ].filter(Boolean).length
 
   const buildFilters = () => {
-    const filters: any = {}
+    const filters: Record<string, unknown> = {}
 
     if (selectedWards.length > 0) filters.district = selectedWards.join(",")
     if (minPrice) filters.min_price = parseFloat(minPrice)
@@ -231,6 +329,21 @@ export function AdvancedFilter({
 
   const handleApplyFilters = (e?: React.FormEvent) => {
     e?.preventDefault()
+    saveSnapshot({
+      selectedWards,
+      minPrice,
+      maxPrice,
+      minArea,
+      maxArea,
+      selectedBedrooms,
+      selectedBathrooms,
+      propertyType,
+      selectedLegalStatus,
+      selectedFurniture,
+      selectedHouseDirection,
+      selectedBalconyDirection,
+      selectedAmenities,
+    })
     onApplyFilters(buildFilters())
     onClose?.()
   }
@@ -250,6 +363,7 @@ export function AdvancedFilter({
     setSelectedHouseDirection([])
     setSelectedBalconyDirection([])
     setSelectedAmenities([])
+    saveSnapshot(EMPTY_SNAPSHOT)
     onApplyFilters({})
   }
 
@@ -270,7 +384,7 @@ export function AdvancedFilter({
     >
       <div className="flex items-center gap-2 border-b border-border px-4 py-3">
         <SlidersHorizontal className="h-4 w-4 text-primary" />
-        <h2 className="font-semibold text-foreground">{title}</h2>
+        <h2 id={titleId} className="font-semibold text-foreground">{title}</h2>
         {activeCount > 0 && (
           <span className="rounded-full bg-primary px-2 py-0.5 text-xs font-medium text-primary-foreground">
             {activeCount}
@@ -279,7 +393,7 @@ export function AdvancedFilter({
         <div className="ml-auto flex items-center gap-1">
           {activeCount > 0 && (
             <Button type="button" variant="ghost" size="sm" className="h-8 text-muted-foreground" onClick={handleReset}>
-              Xóa lọc
+              Xóa bộ lọc
             </Button>
           )}
           {onClose && (
@@ -290,7 +404,7 @@ export function AdvancedFilter({
         </div>
       </div>
 
-      <div className="flex-1 space-y-6 overflow-y-auto p-4">
+      <div className="min-h-0 flex-1 space-y-6 overflow-y-auto p-4">
         <div>
           <FieldLabel>Loại bất động sản</FieldLabel>
           <div className="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1">
@@ -384,7 +498,7 @@ export function AdvancedFilter({
               onChange={(e) => setWardSearch(e.target.value)}
             />
           </div>
-          <div className="relative max-h-48 space-y-0.5 overflow-y-auto rounded-lg border border-border p-1.5">
+          <div className="relative max-h-72 min-h-60 space-y-0.5 overflow-y-auto rounded-lg border border-border p-1.5">
             {filteredWards.length === 0 && (
               <p className="px-2 py-3 text-center text-sm text-muted-foreground">Không tìm thấy phường/xã</p>
             )}
@@ -431,8 +545,12 @@ export function AdvancedFilter({
         </Accordion>
       </div>
 
-      <div className="border-t border-border bg-card p-4">
-        <Button type="submit" className="h-11 w-full text-base">
+      <div className="flex-shrink-0 border-t border-border bg-card p-4">
+        {/* One filled primary per view: on lg the hero's "Tìm kiếm" is it, so this button turns secondary. */}
+        <Button
+          type="submit"
+          className="h-11 w-full text-base lg:border lg:border-input lg:bg-secondary lg:text-secondary-foreground lg:hover:bg-accent"
+        >
           {applyLabel}
         </Button>
       </div>

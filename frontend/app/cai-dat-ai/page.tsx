@@ -19,7 +19,7 @@ export default function LlmSettingsPage() {
         <Header />
       </header>
 
-      <main className="flex-1 container mx-auto px-4 py-10">
+      <main id="main-content" className="flex-1 container mx-auto px-4 py-10">
         <div className="mx-auto w-full max-w-md">
           <h1 className="text-2xl font-bold text-foreground">Cài đặt AI</h1>
           <p className="mt-1 mb-6 text-sm text-muted-foreground text-pretty">

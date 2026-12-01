@@ -179,6 +179,57 @@ class EndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.json()["errors"][0]["msg"], "LLM_KEY_INVALID")
         self.assertNotIn(USER_KEY, response.text)
 
+    async def test_models_lists_the_keys_chat_models(self):
+        with patch("src.api.v1.endpoints.llm.view_llm.list_chat_models", AsyncMock(return_value=["gpt-a", "gpt-b"])) as listing:
+            response = await self.request("POST", "/v1/llm/models", headers=headers(provider="openai", api_key=USER_KEY))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["data"], {"provider": "openai", "models": ["gpt-a", "gpt-b"]})
+        self.assertEqual(listing.await_args.args[0].api_key, USER_KEY)
+
+    async def test_models_needs_a_key_and_maps_a_refused_one(self):
+        missing = await self.request("POST", "/v1/llm/models", headers=headers(provider="openai"))
+        self.assertEqual(missing.json()["errors"][0]["msg"], "LLM_KEY_REQUIRED")
+        error = provider_error(openai.AuthenticationError, 401)
+        with patch("src.api.v1.endpoints.llm.view_llm.list_chat_models", AsyncMock(side_effect=error)):
+            refused = await self.request("POST", "/v1/llm/models", headers=headers(provider="openai", api_key=USER_KEY))
+        self.assertEqual((refused.status_code, refused.json()["errors"][0]["msg"]), (400, "LLM_KEY_INVALID"))
+        self.assertEqual(refused.json()["errors"][0]["detail"], "API key không hợp lệ.")
+        self.assertNotIn(USER_KEY, refused.text)
+
+
+class ModelCatalogTests(unittest.TestCase):
+    def test_only_chat_models_that_can_call_tools_are_kept(self):
+        from src.services.llm.model_catalog import chat_model_ids
+
+        entries = [
+            {"id": "models/gemini-9-flash"}, {"id": "gpt-9-mini"}, {"id": "text-embedding-3-small"},
+            {"id": "gpt-4o-mini-tts"}, {"id": "whisper-large-v3"}, {"id": "gemini-9-flash-image"},
+            {"id": "meta-llama/llama-guard-4-12b"}, {"id": "omni-moderation-latest"},
+            {"id": "openai/gpt-9", "supported_parameters": ["tools", "temperature"]},
+            {"id": "someone/no-tools", "supported_parameters": ["temperature"]},
+            {"id": "gpt-9-mini"}, {"id": ""},
+        ]
+        self.assertEqual(chat_model_ids(entries), ["gemini-9-flash", "gpt-9-mini", "openai/gpt-9"])
+
+    def test_the_provider_is_asked_with_the_users_key_and_the_client_closed(self):
+        from src.services.llm import model_catalog
+        from src.services.llm.credentials import LlmCredentials
+
+        class FakeModels:
+            def list(self):
+                async def pages():
+                    for model_id in ("gpt-9-mini", "text-embedding-3-small"):
+                        yield SimpleNamespace(model_dump=lambda model_id=model_id: {"id": model_id})
+                return pages()
+
+        client = SimpleNamespace(models=FakeModels(), close=AsyncMock())
+        credentials = LlmCredentials("openai", "https://api.openai.com/v1", "gpt-9-mini", USER_KEY)
+        with patch.object(model_catalog.openai, "AsyncOpenAI", return_value=client) as constructor:
+            models = asyncio.run(model_catalog.list_chat_models(credentials))
+        self.assertEqual(models, ["gpt-9-mini"])
+        self.assertEqual(constructor.call_args.kwargs["api_key"], USER_KEY)
+        client.close.assert_awaited_once()
+
 
 if __name__ == "__main__":
     unittest.main()

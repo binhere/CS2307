@@ -31,8 +31,23 @@ import {
 import type { ListingReport } from "@/lib/listing-submission"
 
 // Signing in on this page would lose the opened zip; the token is shared with other tabs.
-const SIGNED_OUT = "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại trong một tab mới, rồi quay lại bấm Đăng tiếp."
+const SIGNED_OUT = "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại trong một tab mới, rồi quay về trang này và bấm Đăng tiếp."
+// Same advice before the first post (the check was refused), when the button to press is "Đăng N tin".
+const SIGNED_OUT_BEFORE_UPLOAD = "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại trong một tab mới, rồi quay về trang này và thử lại."
 const SAMPLE_FILE_NAME = "tin-mau.zip"
+
+/**
+ * Link that signs in without leaving this page, so the opened zip is kept.
+ * @returns the link element.
+ */
+function SignInInNewTabLink() {
+  return (
+    <a href="/dang-nhap?next=/dang-tin" target="_blank" rel="noopener noreferrer"
+      className="inline-flex min-h-6 items-center font-medium text-primary underline-offset-4 hover:underline">
+      Đăng nhập trong tab mới
+    </a>
+  )
+}
 
 /**
  * Check listings on the server, as one validation request.
@@ -180,7 +195,7 @@ export function ListingArchiveUpload() {
       setStopReason(result.stopReason)
     } catch (uploadError) {
       setError(uploadError instanceof HttpError && uploadError.status === 401
-        ? "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại."
+        ? SIGNED_OUT_BEFORE_UPLOAD
         : uploadError instanceof Error ? uploadError.message : "Chưa kiểm tra được các tin.")
     } finally {
       setProgress(null)
@@ -237,7 +252,12 @@ export function ListingArchiveUpload() {
           <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden />Đang đọc {fileName}
         </p>
       )}
-      {error && <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
+      {error && (
+        <div role="alert" className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
+          <p>{error}</p>
+          {error === SIGNED_OUT_BEFORE_UPLOAD && <SignInInNewTabLink />}
+        </div>
+      )}
 
       {archive && archive.listings.length > 0 && !outcomes && !isUploading && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-4 text-sm">
@@ -275,7 +295,10 @@ export function ListingArchiveUpload() {
                 failed.length > 0 && `${failed.length} tin có lỗi`, unposted.length > 0 && `${unposted.length} tin chưa đăng`]
                 .filter(Boolean).join(" · ")}
             </p>
-            {unposted.length > 0 && <Button type="button" onClick={() => void upload(unposted)}>Đăng tiếp {unposted.length} tin</Button>}
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+              {stopReason === SIGNED_OUT && <SignInInNewTabLink />}
+              {unposted.length > 0 && <Button type="button" onClick={() => void upload(unposted)}>Đăng tiếp {unposted.length} tin</Button>}
+            </div>
           </div>
           {stopReason && <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">{stopReason}</p>}
           {withoutCoordinates > 0 && (
@@ -285,6 +308,8 @@ export function ListingArchiveUpload() {
           {failed.length > 0 && (
             <section aria-labelledby="archive-failed" className="rounded-xl border border-border bg-card p-4 sm:p-6">
               <h3 id="archive-failed" className="text-sm font-semibold text-foreground">Tin có lỗi</h3>
+              {/* A repeat answers 409 with the earlier id and counts as already posted (postListing), so this is true. */}
+              <p className="mt-1 text-xs text-muted-foreground">Sửa các tin này trong file zip rồi chọn lại file. Tin đã đăng sẽ không bị đăng lại.</p>
               <ul className="mt-3 divide-y divide-border">
                 {failed.map((outcome) => (
                   <li key={outcome.folder} className="py-3 text-sm first:pt-0 last:pb-0">
@@ -316,7 +341,7 @@ export function ListingArchiveUpload() {
                         <AlertTriangle className="h-3.5 w-3.5" aria-hidden />chưa có tọa độ
                       </span>
                     )}
-                    <Link href={`/chi-tiet/${outcome.id}`} className="font-medium text-primary hover:underline">Xem tin</Link>
+                    <Link href={`/chi-tiet/${outcome.id}`} className="inline-flex min-h-6 items-center font-medium text-primary hover:underline">Xem tin</Link>
                   </li>
                 ))}
               </ul>

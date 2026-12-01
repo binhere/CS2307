@@ -302,12 +302,14 @@ class ApiTests(unittest.TestCase):
         self.assertEqual((started.status_code, started.json()["data"]), (202, {"run_id": 12}))
         background.assert_called_once_with(12)
 
-    def test_the_history_is_public(self):
+    def test_the_history_needs_a_signed_in_user(self):
         from src.api.v1.endpoints.models import view_models
 
+        self.assertEqual(self.send("GET", "/v1/models/price/runs?limit=5").status_code, 401)
         runs = [{"id": 2, "status": "running"}, {"id": 1, "status": "deployed"}]
+        user = {"id": 7, "username": "lan", "display_name": "Lan"}
         with patch.object(view_models.repository, "list_runs", return_value=runs):
-            body = self.send("GET", "/v1/models/price/runs?limit=5").json()
+            body = self.send("GET", "/v1/models/price/runs?limit=5", user).json()
         self.assertEqual((body["data"]["runs"], body["data"]["is_running"], body["data"]["schedule_hour"]), (runs, True, 2))
 
 
