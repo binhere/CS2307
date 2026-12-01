@@ -1,8 +1,10 @@
-"""Reads for the data dashboard: the catalog rows and the record of the last catalog load."""
+"""Database access for the data dashboard: the listing rows it measures, the record of the last
+catalog load, and the stored snapshot the API serves."""
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+import json
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy.exc import ProgrammingError
 
@@ -21,6 +23,14 @@ CATALOG_QUERY = """
 
 CATALOG_IMPORT_QUERY = """
     SELECT seed_version, loaded_at FROM catalog_imports WHERE name = 'catalog'
+"""
+
+SNAPSHOT_EXISTS_QUERY = "SELECT 1 FROM monitoring_snapshots WHERE name = :name"
+SNAPSHOT_QUERY = "SELECT snapshot FROM monitoring_snapshots WHERE name = :name"
+SAVE_SNAPSHOT_QUERY = """
+    INSERT INTO monitoring_snapshots (name, snapshot, built_at)
+    VALUES (:name, CAST(:snapshot AS jsonb), now())
+    ON CONFLICT (name) DO UPDATE SET snapshot = EXCLUDED.snapshot, built_at = EXCLUDED.built_at
 """
 
 
@@ -49,3 +59,41 @@ def fetch_catalog_import() -> Optional[Dict]:
         # The table only exists from migration 0006 on.
         return None
     return dict(rows[0]) if rows else None
+
+
+def has_snapshot(name: str) -> bool:
+    """Whether a snapshot has been stored (false only before the first build after the first deploy).
+
+    Args:
+        name: The snapshot's name.
+
+    Returns:
+        bool: True when the row exists.
+    """
+    return bool(postgres_client.fetch_mappings(SNAPSHOT_EXISTS_QUERY, name=name))
+
+
+def fetch_snapshot(name: str) -> Optional[Dict[str, Any]]:
+    """The stored snapshot, as the API returns it.
+
+    Args:
+        name: The snapshot's name.
+
+    Returns:
+        dict | None: The snapshot, or None when none has been stored yet.
+
+    Raises:
+        sqlalchemy.exc.SQLAlchemyError: the database is unavailable; the API answers 503.
+    """
+    rows = postgres_client.fetch_mappings(SNAPSHOT_QUERY, name=name)
+    return rows[0]["snapshot"] if rows else None
+
+
+def save_snapshot(name: str, snapshot: Dict[str, Any]) -> None:
+    """Store a freshly built snapshot, replacing the previous one.
+
+    Args:
+        name: The snapshot's name.
+        snapshot: A JSON-ready dict (dates already turned into strings).
+    """
+    postgres_client.execute_write(SAVE_SNAPSHOT_QUERY, name=name, snapshot=json.dumps(snapshot))

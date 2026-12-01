@@ -114,6 +114,11 @@ images are built automatically but deployed only by hand (`deploy/README.md` exp
   (1 request/second on the public server). The same user posting the same content again gets 409 with the
   earlier id (`content_fingerprint`), so re-uploading a fixed zip posts only the listings that failed.
 - Neo4j queries go through `_timed_query()` so they carry the configured timeout.
+- The data dashboard (`/du-lieu`, `GET /v1/monitoring`) only reads the snapshot stored in `monitoring_snapshots`;
+  a visit never computes it. `monitoring/dashboard_refresh.py` builds it on the first deploy (none stored) and on
+  request: posting a listing, storing its embedding and finding coordinates call `dashboard_refresher.request()`
+  (one rebuild 60 s after the last call), a deployed training run calls it with `is_immediate=True`. Code that
+  writes a column the dashboard measures must call it too; direct database writes are not watched.
 - The price model is retrained inside the backend (`src/services/price_training/`), daily at 02:00 Vietnam time when
   at least 10% of the training rows are new, or by "Huấn luyện ngay" (`POST /v1/models/price/train`, signed-in users).
   A run's model is served only when its R² beats the served model on the fixed holdout set

@@ -2,9 +2,11 @@
 the price model's verdicts over the catalog.
 
 Everything is computed from the listing rows plus the training report of the model being served
-(the report of the training run that deployed it). The result changes when listings are posted or a new model is served, so it is cached
-for CACHE_SECONDS and rebuilt at once when the served model changes. Before the first training run
-deploys a model, the drift, model and prediction sections are None.
+(the report of the training run that deployed it). Computing takes seconds on the server, so a visit
+never does it: dashboard_refresh.py builds the snapshot on the first deploy and again after the
+listing data or the served model changes, and stores it in monitoring_snapshots; the API only reads
+that row. Before the first training run deploys a model, the drift, model and prediction
+sections are None.
 
 Output: a JSON-ready dict with the sections kpis, quality, distributions, drift, model and
 predictions; drift and model are None without a training report, predictions is None without
@@ -14,11 +16,11 @@ the model file.
 from __future__ import annotations
 
 import math
-import time
 from collections import Counter
 from datetime import date, datetime, timezone
-from threading import Lock
 from typing import Dict, List, Optional, Set
+
+from fastapi.encoders import jsonable_encoder
 
 
 from src.search.graph_repository import graph_repository
@@ -43,7 +45,8 @@ from src.services.monitoring.statistics import (
 )
 from src.settings.event import minio_client
 
-CACHE_SECONDS = 600
+# The one stored snapshot of the dashboard.
+SNAPSHOT_NAME = "dashboard"
 # Domain-chosen histogram edges: prices in billion VND, areas in m², errors in percent.
 PRICE_EDGES = [1, 2, 3, 5, 7, 10, 15, 20, 30, 50]
 AREA_EDGES = [30, 50, 70, 100, 150, 200, 300, 500]
@@ -320,30 +323,37 @@ def build_snapshot(today: Optional[date] = None) -> Dict:
     }
 
 
+def build_and_store_snapshot() -> Dict:
+    """Compute the dashboard and store it as the snapshot the API serves.
+
+    The served model is looked up first, so a build requested right after a training run deployed a
+    model measures that model and not the one this process served before.
+
+    Returns:
+        dict: The stored, JSON-ready snapshot.
+    """
+    try:
+        price_prediction_service.served_model(is_forced=True)
+    except PriceModelUnavailableError:
+        pass  # No model yet: the model sections are None.
+    snapshot = jsonable_encoder(build_snapshot())
+    repository.save_snapshot(SNAPSHOT_NAME, snapshot)
+    return snapshot
+
+
 class MonitoringService:
-    """Serves the dashboard snapshot, rebuilt at most once per CACHE_SECONDS."""
+    """Serves the stored dashboard snapshot; the scheduled job keeps it current."""
 
-    def __init__(self, cache_seconds: int = CACHE_SECONDS) -> None:
-        self.cache_seconds = cache_seconds
-        self._snapshot: Optional[Dict] = None
-        self._built_at = 0.0
-        self._model_id: Optional[int] = None
-        # One build at a time: concurrent first visitors wait for it instead of each running it.
-        self._lock = Lock()
+    def snapshot(self) -> Optional[Dict]:
+        """The stored snapshot.
 
-    def snapshot(self) -> Dict:
-        """The cached snapshot, rebuilt when older than cache_seconds or when another model is served.
+        Returns:
+            dict | None: The snapshot, or None while the very first one is still being built.
 
         Raises:
-            sqlalchemy.exc.SQLAlchemyError: the database is unavailable while rebuilding.
+            sqlalchemy.exc.SQLAlchemyError: the database is unavailable.
         """
-        with self._lock:
-            model_id = served_model_id()
-            if self._snapshot is None or model_id != self._model_id or time.monotonic() - self._built_at > self.cache_seconds:
-                self._snapshot = build_snapshot()
-                self._built_at = time.monotonic()
-                self._model_id = model_id
-            return self._snapshot
+        return repository.fetch_snapshot(SNAPSHOT_NAME)
 
 
 monitoring_service = MonitoringService()

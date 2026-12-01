@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
+from src.services.monitoring.dashboard_refresh import dashboard_refresher
 from src.services.auth.dependencies import get_current_user
 from src.services.listing_enrichment.service import enrich_listing
 from src.services.listing_submission import storage
@@ -155,4 +156,5 @@ async def view_post_listing(
     # Amenities and the graph node now, when the listing came with coordinates; the scheduled job
     # does it once the geocoding job has found them otherwise.
     background_tasks.add_task(enrich_listing, saved["id"])
+    dashboard_refresher.request()
     return {"data": {**saved, "report": report.as_dict()}, "errors": [], "status": "success"}

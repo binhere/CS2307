@@ -24,6 +24,7 @@ from loguru import logger
 from sqlalchemy import text
 from starlette.concurrency import run_in_threadpool
 
+from src.services.monitoring.dashboard_refresh import dashboard_refresher
 from src.services.listing_submission.geography import address_reference
 from src.services.listing_submission.geocoding import NominatimGeocoder
 from src.settings.config import config_value
@@ -156,9 +157,13 @@ def run_locked_pass(geocoder: Geocoder) -> Optional[Dict[str, int]]:
         if not connection.execute(text("SELECT pg_try_advisory_lock(:key)"), {"key": ADVISORY_LOCK_KEY}).scalar():
             return None
         try:
-            return fill_missing_coordinates(geocoder)
+            outcomes = fill_missing_coordinates(geocoder)
         finally:
             connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": ADVISORY_LOCK_KEY})
+    if outcomes.get("found"):
+        # The data dashboard measures coordinates.
+        dashboard_refresher.request()
+    return outcomes
 
 
 def configured_interval_seconds() -> float:

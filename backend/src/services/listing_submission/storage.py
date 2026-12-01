@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from loguru import logger
 from PIL import Image, UnidentifiedImageError
 
+from src.services.monitoring.dashboard_refresh import dashboard_refresher
 from src.search.embedding import embedding_model
 from src.search.text_builder import build_listing_search_text
 from src.services.listing_submission import vocabulary
@@ -274,6 +275,8 @@ def embed_listing(listing_id: int) -> bool:
         postgres_client.execute_write(
             "UPDATE properties SET embedding = CAST(:embedding AS vector), embedding_model = :model WHERE id = :id",
             embedding=vector, model=embedding_model.model_name, id=listing_id)
+        # The dashboard counts listings with a vector.
+        dashboard_refresher.request()
         return True
     except Exception:
         logger.exception("Embedding posted listing {} failed", listing_id)

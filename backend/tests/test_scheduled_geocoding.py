@@ -161,9 +161,11 @@ class LockedPassTests(unittest.TestCase):
     def test_a_pass_runs_only_with_the_lock_and_releases_it(self):
         connection = FakeConnection(is_lock_free=True)
         with patch.object(scheduled_geocoding, "postgres_client", FakeClient(connection)), \
-                patch.object(scheduled_geocoding, "fill_missing_coordinates", return_value={"found": 2}) as fill:
+                patch.object(scheduled_geocoding, "fill_missing_coordinates", return_value={"found": 2}) as fill, \
+                patch.object(scheduled_geocoding.dashboard_refresher, "request") as refresh:
             self.assertEqual(run_locked_pass(FakeGeocoder({})), {"found": 2})
         fill.assert_called_once()
+        refresh.assert_called_once_with()  # the data dashboard measures coordinates
         self.assertIn("pg_try_advisory_lock", connection.statements[0])
         self.assertIn("pg_advisory_unlock", connection.statements[-1])
         self.assertEqual(connection.options, {"isolation_level": "AUTOCOMMIT"})

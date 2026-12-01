@@ -35,6 +35,8 @@ def create_start_app_handler(app: FastAPI) -> Callable:  # noqa
         scheduled_training.start(price_prediction_service.served_model_or_none)
         from src.services.listing_enrichment.service import scheduled_enrichment
         scheduled_enrichment.start()
+        from src.services.monitoring.dashboard_refresh import dashboard_refresher
+        dashboard_refresher.start()
         await chat_agent_service.start()
         price_prediction_service.warm_up()
     return start_app
@@ -51,6 +53,8 @@ def create_stop_app_handler(app: FastAPI) -> Callable:  # noqa
         await scheduled_training.stop()
         from src.services.listing_enrichment.service import scheduled_enrichment
         await scheduled_enrichment.stop()
+        from src.services.monitoring.dashboard_refresh import dashboard_refresher
+        await dashboard_refresher.stop()
         graph_repository.stop()
         await chat_agent_service.stop()
         await llm_model.stop()

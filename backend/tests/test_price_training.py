@@ -12,7 +12,7 @@ import json
 import random
 import unittest
 from datetime import datetime, timezone
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import httpx
 import joblib
@@ -148,8 +148,10 @@ class ExecuteRunTests(unittest.TestCase):
         repository = FakeRepository(self.rows)
         served = ServedModel({"model_name": "Constant", "model": ConstantModel(champion_price), "feature_names": self.feature_names},
                              report if report is not None else self.report, None)
-        with patch.object(service, "repository", repository):
+        with patch.object(service, "repository", repository), patch.object(service.dashboard_refresher, "request") as refresh:
             status = execute_run(1, trigger, served)
+        # The data dashboard describes the served model: only a deployed one rebuilds it, at once.
+        self.assertEqual(refresh.call_args_list, [call(is_immediate=True)] if status == "deployed" else [])
         return status, repository
 
     def test_a_better_model_is_deployed_with_its_bytes_and_report(self):

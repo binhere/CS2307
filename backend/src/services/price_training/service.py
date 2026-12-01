@@ -31,6 +31,7 @@ from loguru import logger
 from starlette.concurrency import run_in_threadpool
 from threadpoolctl import threadpool_limits
 
+from src.services.monitoring.dashboard_refresh import dashboard_refresher
 from src.services.price_training import repository
 from src.services.price_training.preparation import PreparedData, log_price, prepare_training_data
 from src.services.price_training.trainer import TRAINING_JOBS, build_report, fit_candidates, predict_log, regression_metrics
@@ -166,7 +167,10 @@ def execute_run(run_id: int, trigger: str, served: Optional[ServedModel]) -> str
         if champion is None or challenger["r2"] > champion["r2"]:
             buffer = io.BytesIO()
             joblib.dump(bundle, buffer)
-            return _finish(run_id, "deployed", None, summary, started, report, buffer.getvalue())
+            status = _finish(run_id, "deployed", None, summary, started, report, buffer.getvalue())
+            # The dashboard's model, drift and prediction sections describe the served model.
+            dashboard_refresher.request(is_immediate=True)
+            return status
         return _finish(run_id, "rejected", "not_better", summary, started, report)
     except Exception as error:  # noqa: BLE001 - every failure must close the run, or it blocks the next one
         logger.exception("Price model training run {} failed", run_id)

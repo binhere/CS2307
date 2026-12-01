@@ -158,11 +158,15 @@ class SaveTests(unittest.TestCase):
 
         database = FakeDatabase()
         database.fetch_mappings = lambda query, **parameters: [{"search_text": "Căn hộ Cát Lái"}]
-        with patch.object(storage, "postgres_client", database), patch.object(storage, "embedding_model", FakeModel([[0.5, 0.25]])):
+        with patch.object(storage, "postgres_client", database), patch.object(storage, "embedding_model", FakeModel([[0.5, 0.25]])), \
+                patch.object(storage.dashboard_refresher, "request") as refresh:
             self.assertTrue(storage.embed_listing(9000000001))
         self.assertEqual(database.writes[0][1]["embedding"], "[0.50000000,0.25000000]")
-        with patch.object(storage, "postgres_client", database), patch.object(storage, "embedding_model", FakeModel(None)):
+        refresh.assert_called_once_with()  # the data dashboard counts listings with a vector
+        with patch.object(storage, "postgres_client", database), patch.object(storage, "embedding_model", FakeModel(None)), \
+                patch.object(storage.dashboard_refresher, "request") as refresh:
             self.assertFalse(storage.embed_listing(9000000001))
+        refresh.assert_not_called()
 
 
 class SemanticSearchGateTests(unittest.TestCase):
@@ -202,9 +206,13 @@ class PostingApiTests(unittest.TestCase):
             return asyncio.run(send())
 
     def test_a_valid_listing_is_saved(self):
-        response = self.post(PLAN_EXAMPLE, [image_bytes(1280, 960)], [image_bytes(480, 360)], user={"id": 7, "username": "lan"})
+        from src.api.v1.endpoints.listings import view_listings
+
+        with patch.object(view_listings.dashboard_refresher, "request") as refresh:
+            response = self.post(PLAN_EXAMPLE, [image_bytes(1280, 960)], [image_bytes(480, 360)], user={"id": 7, "username": "lan"})
         self.assertEqual(response.status_code, 201, response.text)
         self.assertEqual(response.json()["data"]["id"], 9000000001)
+        refresh.assert_called_once_with()  # the data dashboard is rebuilt once the upload settles
 
     def test_refusals_carry_a_reason(self):
         user = {"id": 7, "username": "lan"}
