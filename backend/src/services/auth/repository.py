@@ -13,7 +13,7 @@ from src.settings.event import postgres_client
 
 def get_by_username(username: str) -> Optional[dict]:
     rows = postgres_client.fetch_mappings(
-        "SELECT id, username, password_hash, display_name, is_active "
+        "SELECT id, username, password_hash, display_name, is_active, is_admin "
         "FROM users WHERE username = :username",
         username=username,
     )
@@ -22,7 +22,7 @@ def get_by_username(username: str) -> Optional[dict]:
 
 def get_by_id(user_id: int) -> Optional[dict]:
     rows = postgres_client.fetch_mappings(
-        "SELECT id, username, password_hash, display_name, is_active "
+        "SELECT id, username, password_hash, display_name, is_active, is_admin "
         "FROM users WHERE id = :user_id",
         user_id=user_id,
     )

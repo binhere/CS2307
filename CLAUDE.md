@@ -106,7 +106,11 @@ is built automatically but deployed only by hand (`deploy/README.md` explains wh
   as `scripts/neo4j/import_search_graph.cypher`). Semantic search runs once any listing has a vector.
 - **Embeddings are fixed on the server** (`qwen3-embedding:0.6b`, 1024 dimensions, CPU via the
   `embedding` service) and never use a user's key. The server embeds search queries and, through the
-  embedding step, every listing without a vector. Changing the model, the Ollama version or the
+  embedding step, every listing without a vector. A listing that fails is put aside (1 h, doubling up to
+  a day) so it never blocks the queue; only a failed probe text counts as the service being down. A large
+  backlog can be embedded on a faster machine with `scripts/transfer_embeddings.py` through the
+  administrator-only `/v1/embeddings` routes (`users.is_admin`, granted with SQL; the demo account's
+  password is public, so a signed-in user is not enough). Changing the model, the Ollama version or the
   query/passage prefixes requires re-embedding every listing (`deploy/README.md`).
 - The rule-based query parser only accepts places listed in `src/search/known_locations.json`;
   regenerate it with `scripts/export_known_locations.py` after `data/v3/graph` changes.

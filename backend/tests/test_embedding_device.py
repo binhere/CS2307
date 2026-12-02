@@ -46,7 +46,7 @@ class EmbeddingApiTests(unittest.TestCase):
             "http://localhost:1234/v1/embeddings",
             headers={"Content-Type": "application/json", "Authorization": "Bearer secret"},
             json={"model": "test-e5", "input": ["căn hộ", "nhà phố"]},
-            timeout=60.0,
+            timeout=300.0,
         )
 
     @patch("src.search.embedding.http_session.post")
@@ -101,6 +101,23 @@ class EmbeddingApiTests(unittest.TestCase):
 
         self.assertEqual(query_timeout, 7.0)
         self.assertEqual(passage_timeout, 60.0)
+
+    @patch("src.search.embedding.http_session.post")
+    def test_a_listing_gets_five_minutes_by_default_and_a_query_twenty_seconds(self, post):
+        # 60 s cut off every listing longer than ~1,000 characters on half a core of the server's CPU.
+        from src.search.embedding import EmbeddingModel
+
+        response = Mock()
+        response.json.return_value = {"data": [{"index": 0, "embedding": [1.0] * 1024}]}
+        post.return_value = response
+        with patch.dict(os.environ, {}, clear=True):
+            model = EmbeddingModel()
+            model.encode(["căn hộ"], kind="passage")
+            passage_timeout = post.call_args.kwargs["timeout"]
+            model.encode(["căn hộ"], kind="query")
+            query_timeout = post.call_args.kwargs["timeout"]
+
+        self.assertEqual((passage_timeout, query_timeout), (300.0, 20.0))
 
 
 if __name__ == "__main__":

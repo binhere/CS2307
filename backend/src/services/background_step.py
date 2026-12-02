@@ -12,6 +12,8 @@ dashboard rebuild is a BackgroundStep. Its rules:
   arrives while a pass runs, another pass follows it.
 - When a service the step needs does not answer (the embedding service, Nominatim, Neo4j), the step
   tries again after RETRY_DELAYS_SECONDS, growing up to 30 minutes, until a pass succeeds.
+- A pass that put items aside after they failed says when to look at them again
+  (`retry_after_seconds`); the step plans that pass unless an earlier one is already due.
 - At startup every step runs one pass, to finish work left over from before a restart.
 - A PostgreSQL advisory lock per step keeps two backend processes from running the same step at once;
   a pass that finds the lock taken is retried after `delay_seconds`.
@@ -42,12 +44,14 @@ class PassResult:
         has_more: The batch was full, so more work is waiting: run another pass at once.
         is_failed: A service the step needs did not answer: retry later with a growing delay.
         details: Counts for the log, such as {"found": 3, "not_found": 1}.
+        retry_after_seconds: Items were put aside after failing: run a pass again after this delay.
     """
 
     done: int = 0
     has_more: bool = False
     is_failed: bool = False
     details: Dict[str, Any] = field(default_factory=dict)
+    retry_after_seconds: Optional[float] = None
 
 
 class BackgroundStep:
@@ -172,6 +176,8 @@ class BackgroundStep:
             self._plan(0)
         elif self._delay_after_run is not None:
             self._plan(self._delay_after_run)
+        elif result.retry_after_seconds is not None:
+            self._plan(result.retry_after_seconds)
         self._delay_after_run = None
 
     def _run_locked_pass(self, is_startup: bool) -> Optional[PassResult]:

@@ -14,6 +14,9 @@ from src.settings.config import config_value
 # HTTP timeout would only leave an abandoned request running after the stage gave up.
 EMBEDDING_STAGE_TIMEOUT_SETTING = "SEARCH_EMBEDDING_STAGE_TIMEOUT_SECONDS"
 DEFAULT_EMBEDDING_STAGE_TIMEOUT_SECONDS = 20.0
+# A long listing takes about 2.5 minutes on half a CPU core of an older x86 server; 60 s cut such
+# listings off every time, so they never got a vector.
+DEFAULT_PASSAGE_TIMEOUT_SECONDS = 300.0
 
 # One pooled session keeps the TCP/TLS connection to the embedding API alive
 # between searches instead of reconnecting for every query.
@@ -65,12 +68,12 @@ class EmbeddingModel:
             logger.warning("Invalid SEARCH_EMBEDDING_REQUEST_DIMENSIONS; omitting it from the request")
             self.request_dimensions = None
         try:
-            self.request_timeout = float(config_value("SEARCH_EMBEDDING_TIMEOUT", "60"))
+            self.request_timeout = float(config_value("SEARCH_EMBEDDING_TIMEOUT", DEFAULT_PASSAGE_TIMEOUT_SECONDS))
         except (TypeError, ValueError):
-            logger.warning("Invalid SEARCH_EMBEDDING_TIMEOUT; using 60 seconds")
-            self.request_timeout = 60.0
-        # Passage batches (index backfill) keep the full timeout; a single query
-        # must fit the search stage budget.
+            logger.warning("Invalid SEARCH_EMBEDDING_TIMEOUT; using {} seconds", DEFAULT_PASSAGE_TIMEOUT_SECONDS)
+            self.request_timeout = DEFAULT_PASSAGE_TIMEOUT_SECONDS
+        # Listings keep the full timeout: a request the backend gives up on is wasted work for the
+        # embedding service. A single query must fit the search stage budget.
         self.query_timeout = min(self.request_timeout, embedding_stage_timeout_seconds())
         self._query_cache = OrderedDict()
         self._cache_lock = Lock()

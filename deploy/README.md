@@ -39,6 +39,26 @@ the backend image:
 python scripts/build_search_index.py --skip-catalog-import --skip-graph-metadata --force
 ```
 
+## Embedding a backlog on another machine
+
+The embedding service embeds one listing at a time; on a small CPU share a listing takes about a
+minute, so thousands of listings without a vector take days. An administrator can embed them on a
+faster machine instead, with the same Ollama version and model (for example the `embedding` service of
+`docker-compose.yml`), and upload the vectors through the site:
+
+```bash
+# once, in the deployment's PostgreSQL: allow an account to use /api/embeddings
+UPDATE users SET is_admin = true WHERE username = '<account>';
+
+# on the faster machine, from the repository root
+python3 backend/scripts/transfer_embeddings.py --site https://cs2307.reais.codes --username <account>
+```
+
+Before uploading, the script checks the local Ollama version and model digest against
+`deploy/embedding/Dockerfile` and compares its vectors for a few listings with the ones the server
+stored (cosine similarity at least 0.999). The site stores a vector only while its listing has none
+and still has the text that was embedded. Running the script again continues where it stopped.
+
 ## Listing photos
 
 Listings, and so their photos, come only from users: the posting form and zip uploads. The browser

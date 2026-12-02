@@ -1,7 +1,8 @@
 """FastAPI auth dependencies.
 
 ``get_current_user`` enforces a valid token; ``get_current_user_optional`` returns
-``None`` for anonymous callers so existing public endpoints keep working.
+``None`` for anonymous callers so existing public endpoints keep working;
+``get_current_admin`` also requires ``users.is_admin`` (operator endpoints).
 """
 
 from __future__ import annotations
@@ -56,4 +57,21 @@ async def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Không có quyền truy cập hoặc phiên đăng nhập đã hết hạn",
         )
+    return user
+
+
+async def get_current_admin(user: dict = Depends(get_current_user)) -> dict:
+    """Require a signed-in account with users.is_admin set, for operator endpoints.
+
+    Args:
+        user: The signed-in caller; without a valid token get_current_user answers 401.
+
+    Returns:
+        dict: The caller's user row.
+
+    Raises:
+        HTTPException: 403 when the account is not an administrator.
+    """
+    if not user.get("is_admin"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Tài khoản không có quyền quản trị.")
     return user

@@ -98,6 +98,16 @@ class TimingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(passes.calls, [False])
         await step.stop()
 
+    async def test_items_put_aside_are_looked_at_again_when_the_pass_asks(self):
+        passes = FakePasses(PassResult(done=2, retry_after_seconds=0.05), PassResult(done=1))
+        step = make_step(passes, delay_seconds=10)
+        step.start()
+        await asyncio.sleep(0.03)
+        self.assertEqual(passes.calls, [True])
+        await asyncio.sleep(0.05)
+        self.assertEqual(passes.calls, [True, False])
+        await step.stop()
+
     async def test_a_failed_pass_is_retried_with_a_growing_delay(self):
         passes = FakePasses(PassResult(is_failed=True), PassResult(is_failed=True), PassResult(done=5))
         with patch.object(background_step, "RETRY_DELAYS_SECONDS", (0.05, 0.1)):
